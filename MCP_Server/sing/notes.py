@@ -180,8 +180,8 @@ def tune(notes, key=None, in_tune_with_track=False):
         if best is None or cost < best[0]:
             best = cost, tonic, mode, chosen, tuning
     _, tonic, mode, chosen, tuning = best
-    for n, c in zip(notes, chosen):
+    for n, c, t in zip(notes, chosen, tuning):
         n["note"] = int(c)
-        n["cents_moved"] = round(100 * (c - n["pitch"]))
+        n["residual"] = float(n["pitch"] - t - c)
     return {"key": f"{NAMES[tonic]} {mode}", "cents_off": round(100 * float(np.median(tuning))),
             "key_given": key is not None}

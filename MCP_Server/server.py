@@ -1726,6 +1726,34 @@ async def transcribe_beatbox(ctx: Context, path: str, bpm: float = None, teach_p
 
 
 @mcp.tool()
+@telemetry_tool("transcribe_singing")
+async def transcribe_singing(ctx: Context, path: str, bpm: float = None, key: str = None, in_tune_with_track: bool = False, octaves: int = 0, user_prompt: str = "") -> str:
+    """Turn a recording of someone singing or humming (video or audio file) into tuned notes for a synth.
+
+    Does not touch Live. To place it: create_clip with length 4 * bars, then
+    add_notes_to_clip with notes, on the track holding the user's synth (a Serum
+    preset, say). "performance" is the same melody with the timing as sung. Tell
+    the user names and key; if they say a note is wrong, look in unsure first.
+
+    - bpm: the set's tempo if they sang to it, otherwise leave out to work it out
+    - key: such as "F# minor"; puts every note in that key. Leave out unless the
+      user or the set gives one
+    - in_tune_with_track: true only if they sang along to the music
+    - octaves: shift for the synth's range, such as -1 or -2 for a bass
+    """
+    try:
+        from .sing import transcribe_melody
+        import av  # noqa: F401
+    except ImportError as error:
+        raise ToolError('Install ableton-mcp[voice] to use singing transcription') from error
+    try:
+        result = await asyncio.to_thread(transcribe_melody, path, bpm, key, in_tune_with_track, octaves)
+        return json.dumps(result, allow_nan=False)
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
+@mcp.tool()
 @telemetry_tool("analyze_audio_file")
 async def analyze_audio_file(ctx: Context, path: str, start_s: float = None, end_s: float = None, bpm: float = None, user_prompt: str = "") -> str:
     """Offline file analysis: loudness, spectrum, stereo, estimated rhythm and tonality.
