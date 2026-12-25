@@ -40,7 +40,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.10.0"
+SCRIPT_VERSION = "1.11.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -116,6 +116,10 @@ INTEGRATION_COMMANDS = {
     "get_automation": ("_cmd_get_automation", False),
     "write_automation": ("_cmd_write_automation", True),
     "clear_automation": ("_cmd_clear_automation", True),
+
+    "start_listen": ("_cmd_start_listen", True),
+    "get_listen": ("_cmd_get_listen", False),
+    "finish_listen": ("_cmd_finish_listen", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -131,6 +135,22 @@ _command_clock = getattr(time, "monotonic", time.time)
 MAX_TARGET_IDENTITIES = 4096
 MAX_MUTATION_FIELDS = 128
 MAX_AUTOMATION_STEPS = 2048
+
+# Listening: Live records its own output into this track, which is reused.
+LISTEN_TRACK_NAME = "Claude Listen"
+LISTEN_TAPS = {"pre_fx": "Pre FX", "post_fx": "Post FX", "post_mixer": "Post Mixer"}
+MAX_LISTEN_SECONDS = 60.0
+
+
+def one_bar_quantization():
+    """Live's own enum value; plain 4 only where Live is not importable (tests)."""
+    try:
+        import Live
+        return Live.Song.Quantization.q_bar
+    except (ImportError, AttributeError):
+        return 4
+
+MONITORING_OFF = 2
 
 
 class CommandFailure(ValueError):
@@ -226,7 +246,7 @@ def apply_changes(changes):
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
     "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad")),
-    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue")),
+    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "start_listen", "finish_listen")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
     "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad")),
@@ -2020,6 +2040,164 @@ class AbletonMCP(ControlSurface):
             raise ValueError("No routing change requested")
         return self._transaction(changes, lambda: self._routing_record(track, kind, index), restore_changes=restore)
 
+
+    def _listen_track(self):
+        for index, track in enumerate(self._song.tracks):
+            if track.name == LISTEN_TRACK_NAME and getattr(track, "has_audio_input", False) and track.can_be_armed:
+                return track, index
+        return None, None
+
+    def _listen_input(self, listener, source):
+        """Input routing that carries the Main output, or one track."""
+        options = list(listener.available_input_routing_types)
+        if source is None:
+            # Display names can be translated, so prefer the category.
+            matches = [o for o in options if str(getattr(o, "category", "")).split(".")[-1] == "resampling"]
+            matches = matches or [o for o in options if o.display_name == "Resampling"]
+        else:
+            matches = [o for o in options if getattr(o, "attached_object", None) is not None
+                       and same_live_object(o.attached_object, source)]
+        if len(matches) != 1:
+            raise CommandFailure("source_unavailable", "Live does not offer this source as a recording input")
+        return matches[0]
+
+    def _cmd_start_listen(self, params):
+        """Record whole bars of Main, or of one track, into the listening track."""
+        if set(params) - {"bars", "track_index", "track_type", "expected_track_name", "tap"}:
+            raise ValueError("Unknown listen field")
+        song = self._song
+        bars = strict_index(params.get("bars", 4), "bars")
+        beats = bars * song.signature_numerator * 4.0 / song.signature_denominator
+        if bars < 1 or beats * 60.0 / song.tempo > MAX_LISTEN_SECONDS:
+            raise ValueError("bars must be at least 1 and last at most %d seconds at this tempo" % MAX_LISTEN_SECONDS)
+        tap = params.get("tap", "post_mixer")
+        if tap not in LISTEN_TAPS:
+            raise ValueError("tap must be pre_fx, post_fx or post_mixer")
+        source = None
+        if "track_index" in params:
+            source, kind, _ = self._resolve_track(params)
+            if kind == "master":
+                source = None
+        if getattr(song, "record_mode", False):
+            raise CommandFailure("busy", "Arrangement recording is on; turn it off before listening")
+        listener, _ = self._listen_track()
+        if source is not None and listener is not None and same_live_object(source, listener):
+            raise ValueError("The listening track cannot listen to itself")
+        if listener is not None and any(s.has_clip and s.clip.is_recording for s in listener.clip_slots):
+            raise CommandFailure("busy", "Already listening; finish that first")
+
+        self._check_safety("start_listen", category="routing")
+        created = listener is None
+        if created:
+            self._check_safety("start_listen", category="structure")
+            selected = getattr(song.view, "selected_track", None)
+            try:
+                listener = self._create_owned(lambda: song.tracks, lambda: song.create_audio_track(-1), self._owned_track_cleanup)
+            except CommandFailure as error:
+                raise CommandFailure(error.code, "Could not add the listening track. Live 12 Intro allows 16 tracks, "
+                                     "so check that one is free. Live said: " + str(error), error.details)
+            try:
+                listener.name = LISTEN_TRACK_NAME
+                if selected is not None:
+                    song.view.selected_track = selected
+            except Exception:
+                self._owned_track_cleanup(listener)
+                raise
+
+        state = {"phase": "route", "fired": False}
+
+        def cleanup(failed):
+            if not failed:
+                return
+            if state["fired"]:
+                self._cmd_finish_listen({})
+            if created:
+                self._owned_track_cleanup(listener)
+            elif listener.can_be_armed:
+                listener.arm = False
+
+        def step():
+            # Routing choices settle a tick after they are set.
+            if state["phase"] == "route":
+                state["input"] = self._listen_input(listener, source)
+                listener.input_routing_type = state["input"]
+                state["phase"] = "channel"
+                return _WAIT_FOR_TICK
+            if state["phase"] == "channel":
+                if listener.input_routing_type.display_name != state["input"].display_name:
+                    raise CommandFailure("routing_failed", "Live did not accept the recording input")
+                if source is not None:
+                    channels = list(listener.available_input_routing_channels)
+                    wanted = [c for c in channels if c.display_name == LISTEN_TAPS[tap]]
+                    if len(wanted) != 1:
+                        raise CommandFailure("source_unavailable", "Tap %s is not offered. Available: %s" % (
+                            tap, ", ".join(c.display_name for c in channels)))
+                    listener.input_routing_channel = wanted[0]
+                # Muted and unmonitored: the user must never hear the copy.
+                listener.current_monitoring_state = MONITORING_OFF
+                listener.mute = True
+                listener.arm = True
+                state["phase"] = "fire"
+                return _WAIT_FOR_TICK
+            if not (listener.arm and listener.mute):
+                raise CommandFailure("arm_failed", "Live did not arm the listening track")
+            slot_index = next((i for i, s in enumerate(listener.clip_slots) if not s.has_clip), None)
+            if slot_index is None:
+                raise CommandFailure("listener_full", "Every slot of the '%s' track holds an earlier recording; "
+                                     "clear that track's clips first" % LISTEN_TRACK_NAME)
+            slot = listener.clip_slots[slot_index]
+            self._listen = {"slot": slot, "beats": beats, "started_transport": not song.is_playing}
+            state["fired"] = True
+            slot.fire(beats, one_bar_quantization())
+            return {"slot_index": slot_index, "track_created": created, "bars": bars, "beats": beats,
+                    "tempo": float(song.tempo), "signature": [song.signature_numerator, song.signature_denominator],
+                    "source": "main" if source is None else str(source.name),
+                    "tap": None if source is None else tap,
+                    "started_transport": self._listen["started_transport"]}
+
+        return DeferredOperation(step, cleanup)
+
+    def _cmd_get_listen(self, params):
+        listen = getattr(self, "_listen", None)
+        if listen is None:
+            raise CommandFailure("not_listening", "No listen is in progress")
+        slot = listen["slot"]
+        if not slot.has_clip:
+            return {"phase": "waiting" if slot.is_triggered else "stopped"}
+        clip = slot.clip
+        if clip.is_recording:
+            return {"phase": "recording"}
+        return {"phase": "done", "file_path": str(clip.file_path or "")}
+
+    def _cmd_finish_listen(self, params):
+        """Return the set to how it was. Works even if the script reloaded mid-listen."""
+        listen = getattr(self, "_listen", None)
+        self._listen = None
+        listener, _ = self._listen_track()
+        report = {"track_left": listener is not None, "clip_left": False, "problems": []}
+
+        def attempt(label, action):
+            try:
+                action()
+            except Exception as error:
+                report["problems"].append("%s: %s" % (label, error))
+
+        if listen is not None and listen["started_transport"]:
+            attempt("stop playback", self._song.stop_playing)
+        if listener is not None:
+            attempt("stop recording", listener.stop_all_clips)
+            attempt("disarm", lambda: setattr(listener, "arm", False))
+        if listen is not None and listen["slot"].has_clip:
+            # Only the clip this listen recorded, and only if deleting is allowed.
+            try:
+                self._check_safety("finish_listen", category="delete")
+                allowed = True
+            except CommandFailure:
+                allowed = False
+            if allowed:
+                attempt("clear recording", listen["slot"].delete_clip)
+            report["clip_left"] = bool(listen["slot"].has_clip)
+        return report
 
     def _parameter_report(self, param, unit=None):
         value = finite_number(param.value, "parameter value")
