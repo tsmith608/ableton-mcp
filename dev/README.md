@@ -17,6 +17,6 @@ A broken edit is ignored and the previous version keeps running. Three things st
 
 ## Hearing Ableton
 
-The `listen_to_ableton` tool has Ableton record itself through a muted audio track named "Claude Listen", then describes the recording. To try it in the open set without Claude, with something ready to play:
+The `listen_to_ableton` tool has Windows record only Ableton's output, then describes it. It needs the MME/DirectX driver; ASIO cannot be heard this way. To try it in the open set without Claude, with something ready to play:
 
     uv run python dev/listen_check.py [bars] [track number]

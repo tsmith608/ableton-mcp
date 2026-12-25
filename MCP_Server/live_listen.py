@@ -1,14 +1,18 @@
-"""Let Ableton record its own output, then describe what it recorded.
+"""Record what Ableton is playing on Windows, then describe the sound.
 
-Works on every edition and audio driver, because Live does the recording: an
-audio track named "Claude Listen" takes the Main output (Resampling) or one
-track as its input. Nothing is installed in Live.
+Windows records only Ableton's output (see loopback.py), so the set gets no extra
+track and no leftover clips. Letting Live record itself was tried first: Live
+keeps those files locked on Windows, so nothing else can read them.
 """
-import os
+import sys
+import threading
 import time
+from pathlib import Path
 
-FILE_WAIT_SECONDS = 5.0
-START_WAIT_SECONDS = 20.0  # up to a bar of launch quantization, plus any count-in
+MAX_SECONDS = 60.0
+TAIL_SECONDS = 0.8  # covers the delay between a command and its sound
+KEEP_RECORDINGS = 20
+FOLDER = Path.home() / ".ableton-mcp" / "listens"
 
 
 def describe(path, context):
@@ -19,8 +23,9 @@ def describe(path, context):
         hear = None
     if hear is not None:
         numerator, denominator = context["signature"]
-        # The recording starts on a bar line, at a tempo Live told us.
-        known = {"first_downbeat_s": 0.0, "beats_per_bar": numerator * 4 / denominator}
+        # Live tells us the tempo. Where bar 1 falls has to be found by ear,
+        # because the recording does not start exactly on a beat.
+        known = {"beats_per_bar": numerator * 4 / denominator}
         if 40 <= context["tempo"] <= 250:  # the range hear() accepts
             known["bpm"] = context["tempo"]
         heard = hear(path, **known)
@@ -32,50 +37,104 @@ def describe(path, context):
     return analyze(path, bpm=context["tempo"])
 
 
-def wait_for_file(path, sleep=time.sleep, clock=time.monotonic):
-    """Live finishes writing the file shortly after the clip stops recording."""
-    deadline = clock() + FILE_WAIT_SECONDS
-    last = -1
-    while True:
-        size = os.path.getsize(path) if path and os.path.isfile(path) else -1
-        if size > 44 and size == last:
-            return path
-        last = size
-        if clock() >= deadline:
-            raise RuntimeError("Ableton did not finish writing the recording: %s" % (path or "no file"))
-        sleep(0.25)
+def _solo_only(send, track_index):
+    """Solo one track. Returns a function that puts every solo button back."""
+    before = send("get_tracks_overview", {})["tracks"]
+    if not 0 <= track_index < len(before):
+        raise ValueError("track_index out of range")
+    target = before[track_index]
+    if target["mute"]:
+        raise ValueError("Track '%s' is muted, so there is nothing to hear" % target["name"])
 
+    def set_solo(track, on):
+        send("set_track_mixer", {"track_index": track["track_index"], "target_id": track["target_id"], "solo": on})
 
-def capture(send, bars=4, track_index=None, track_type="track", tap="post_mixer",
-            sleep=time.sleep, clock=time.monotonic, cancelled=lambda: False):
-    """Record whole bars and return (file path, context). Always tidies up in Live."""
-    params = {"bars": bars, "tap": tap}
-    if track_index is not None:
-        params.update(track_index=track_index, track_type=track_type)
-    context = send("start_listen", params)
-    path = None
+    def restore():
+        problems = []
+        # Previously soloed tracks first, so the full mix never jumps in between.
+        for track in sorted(before, key=lambda t: not t["solo"]):
+            if track["solo"] or track is target:
+                try:
+                    set_solo(track, track["solo"])
+                except Exception as error:
+                    problems.append("solo on '%s' could not be put back: %s" % (track["name"], error))
+        return problems
+
     try:
-        seconds = context["beats"] * 60.0 / context["tempo"]
-        deadline = clock() + seconds + START_WAIT_SECONDS
-        while True:
-            if cancelled():
-                raise RuntimeError("Listening was cancelled")
-            state = send("get_listen", {})
-            if state["phase"] == "done":
-                path = wait_for_file(state["file_path"], sleep, clock)
-                break
-            if state["phase"] == "stopped":
-                raise RuntimeError("Recording stopped before it began; was playback stopped in Ableton?")
-            if clock() >= deadline:
-                raise RuntimeError("Recording did not finish in time")
-            sleep(0.25)
-    finally:
+        set_solo(target, True)
+        for track in before:
+            if track["solo"] and track is not target:
+                set_solo(track, False)
+    except Exception:
+        restore()
+        raise
+    return target["name"], restore
+
+
+def _new_file():
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    for old in sorted(FOLDER.glob("listen-*.wav"))[:-(KEEP_RECORDINGS - 1)]:
         try:
-            context["cleanup"] = send("finish_listen", {})
+            old.unlink()
+        except OSError:
+            pass  # still open somewhere; the next listen tries again
+    return str(FOLDER / ("listen-%d.wav" % time.time_ns()))
+
+
+def capture(send, bars=4, track_index=None, cancelled=lambda: False, recorder=None):
+    """Record whole bars and return (file path, context). Always puts the set back."""
+    if isinstance(bars, bool) or not isinstance(bars, int) or bars < 1:
+        raise ValueError("bars must be a whole number, at least 1")
+    if recorder is None:
+        if sys.platform != "win32":
+            raise RuntimeError("listen_to_ableton needs Windows; on a Mac use record_audio")
+        from . import loopback
+        pid = loopback.find_ableton()
+        recorder = lambda *args, **kwargs: loopback.record(pid, *args, **kwargs)
+    song = send("get_transport", {})
+    signature = [song["signature_numerator"], song["signature_denominator"]]
+    seconds = bars * signature[0] * 4 / signature[1] * 60 / song["tempo"]
+    if seconds > MAX_SECONDS:
+        raise ValueError("%d bars last %.0f seconds at this tempo; the limit is %d" % (bars, seconds, MAX_SECONDS))
+    context = {"source": "main", "bars": bars, "tempo": song["tempo"], "signature": signature,
+               "started_playback": not song["is_playing"], "problems": []}
+    restore = None
+    path = _new_file()
+    ready, outcome, abort = threading.Event(), {}, threading.Event()
+
+    def work():
+        try:
+            outcome["report"] = recorder(seconds + TAIL_SECONDS, path, started=ready.set,
+                                         cancelled=lambda: abort.is_set() or cancelled())
         except Exception as error:
-            if path is None:
-                raise
-            context["cleanup"] = {"problems": [str(error)]}
+            outcome["error"] = error
+        finally:
+            ready.set()
+
+    worker = threading.Thread(target=work, daemon=True)
+    playing = False
+    try:
+        if track_index is not None:
+            context["source"], restore = _solo_only(send, track_index)
+        worker.start()
+        ready.wait()
+        if "error" not in outcome and context["started_playback"]:
+            playing = True
+            send("start_playback", {})
+        worker.join()
+    finally:
+        abort.set()
+        if worker.ident is not None:
+            worker.join()
+        if playing:
+            try:
+                send("stop_playback", {})
+            except Exception as error:
+                context["problems"].append("playback could not be stopped: %s" % error)
+        if restore:
+            context["problems"] += restore()
+    if "error" in outcome:
+        raise outcome["error"]
     return path, context
 
 
@@ -87,4 +146,7 @@ def listen(send, **options):
     except Exception as error:
         # The recording is still useful, so return it with the reason.
         result["description_error"] = str(error)
+        if "silent" in str(error):
+            result["hint"] = ("Nothing was heard. Check that something plays at this point in the set, and that "
+                              "Ableton's audio driver is MME/DirectX, because ASIO cannot be heard this way.")
     return result

@@ -2,7 +2,7 @@
 
     uv run python dev/listen_check.py [bars] [track number]
 
-Adds a muted "Claude Listen" track the first time. No other track is edited.
+With a track number, that track is soloed while recording, then solo is put back.
 Playback starts if it is stopped, and stops again afterwards.
 """
 import json
