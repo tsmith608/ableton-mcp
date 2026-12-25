@@ -1,0 +1,29 @@
+{
+  "about": "Links sound words to measurements. A word is used when every rule in 'when' is true. 'for' says which kinds of file it applies to: mix (loops, songs, sections) or sound (one hit or note). Limits marked guess have not been checked against Trenton's ears; when they disagree with a word, change its limit here, set 'checked' to the date and note the file. Changes apply on the next read.",
+  "words": [
+    {"word": "loud", "for": ["mix"], "when": [["lufs", ">", -9]], "means": "mastered hot, club or streaming-loud", "less": "lower the limiter gain", "more": "raise the limiter gain", "checked": "guess"},
+    {"word": "quiet", "for": ["mix"], "when": [["lufs", "<", -18]], "means": "well below finished-track level, normal for an unmastered part", "less": "raise the level", "more": "lower the level", "checked": "guess"},
+    {"word": "squashed", "for": ["mix"], "when": [["crest_db", "<", 8], ["lufs", ">", -11]], "means": "peaks flattened by limiting or clipping", "less": "ease off the limiter, Saturator or Glue Compressor", "more": "push into a limiter", "checked": "guess"},
+    {"word": "clipping risk", "for": ["mix", "sound"], "when": [["peak_dbtp", ">", 0]], "means": "true peak above 0 dB, can distort on playback", "less": "set the limiter ceiling to -1 dB", "more": "", "checked": "standard"},
+    {"word": "sub-heavy", "for": ["mix", "sound"], "when": [["sub", ">", -4]], "means": "most of the energy is under 60 Hz: felt more than heard", "less": "EQ Eight low shelf down at 60 Hz", "more": "layer a sine sub", "checked": "guess"},
+    {"word": "thin", "for": ["mix"], "when": [["low_end", "<", -9]], "means": "little below 250 Hz", "less": "add bass, or lower the high-pass filter", "more": "high-pass filter", "checked": "guess"},
+    {"word": "muddy", "for": ["mix"], "when": [["low_mid_bump", ">", 2.5], ["low_mid", ">", -8]], "means": "a build-up at 250-500 Hz that clouds the low end", "less": "EQ Eight dip at 250-400 Hz on pads, keys or bass", "more": "", "checked": "guess"},
+    {"word": "warm", "for": ["mix", "sound"], "when": [["tilt", "<", -5.5], ["tilt", ">", -8.5], ["low_end", ">", -4]], "means": "weight in the lows with a gently rolled-off top", "less": "high shelf up", "more": "high shelf down, or soft saturation", "checked": "guess"},
+    {"word": "dark", "for": ["mix", "sound"], "when": [["tilt", "<=", -8.5]], "means": "very little top end, as through a low-pass filter", "less": "open the filter", "more": "Auto Filter low-pass", "checked": "guess"},
+    {"word": "bright", "for": ["mix", "sound"], "when": [["tilt", ">", -3.5]], "means": "a lot of energy up top", "less": "high shelf down", "more": "high shelf up at 8 kHz", "checked": "guess"},
+    {"word": "harsh", "for": ["mix"], "when": [["presence_bump", ">", 4], ["presence", ">", -11]], "means": "sticks out at 2-5 kHz, where ears are most sensitive", "less": "EQ Eight dip at 2.5-4 kHz", "more": "", "checked": "guess"},
+    {"word": "airy", "for": ["mix", "sound"], "when": [["air", ">", -17]], "means": "clear energy above 10 kHz", "less": "low-pass at 12 kHz", "more": "high shelf at 10 kHz", "checked": "guess"},
+    {"word": "no air", "for": ["mix"], "when": [["air", "<", -45]], "means": "almost nothing above 10 kHz: filtered, lo-fi or a low-quality file", "less": "open the filter", "more": "low-pass at 10 kHz", "checked": "guess"},
+    {"word": "wide", "for": ["mix", "sound"], "when": [["width_db", ">", -6]], "means": "a lot of difference between left and right", "less": "Utility width down", "more": "Utility width up, chorus, or pan doubles apart", "checked": "guess"},
+    {"word": "narrow", "for": ["mix"], "when": [["width_db", "<", -20]], "means": "close to mono", "less": "spread pads and hats", "more": "Utility width down", "checked": "guess"},
+    {"word": "loose low end", "for": ["mix"], "when": [["low_width_db", ">", -8], ["low_end", ">", -10]], "means": "the bass differs between left and right and can vanish on a mono club system", "less": "Utility Bass Mono on the bass track", "more": "", "checked": "guess"},
+    {"word": "phasey", "for": ["mix", "sound"], "when": [["correlation", "<", 0]], "means": "left and right cancel, so parts disappear in mono", "less": "lower the width, or flip one side's phase", "more": "", "checked": "standard"},
+    {"word": "punchy", "for": ["mix"], "when": [["punch_db", ">", 13], ["crest_db", ">", 9]], "means": "hits jump well clear of what is around them", "less": "compress with a fast attack", "more": "compress with a slow attack, or Drum Buss transients up", "checked": "guess"},
+    {"word": "soft hits", "for": ["mix"], "when": [["punch_db", "<", 5]], "means": "nothing jumps out: smooth, washed or heavily compressed", "less": "Drum Buss transients up", "more": "softer attacks, more reverb", "checked": "guess"},
+    {"word": "pumping", "for": ["mix"], "when": [["pump_db", ">", 3]], "means": "the music ducks on each beat and swells back, like sidechain", "less": "lower the sidechain amount", "more": "Compressor sidechained to the kick", "checked": "guess"},
+    {"word": "busy", "for": ["mix"], "when": [["hits_per_s", ">", 8]], "means": "many separate hits or notes every second", "less": "remove or shorten parts", "more": "add 16th-note movement", "checked": "guess"},
+    {"word": "sparse", "for": ["mix"], "when": [["filled", "<", 0.45]], "means": "clear space between sounds", "less": "longer notes, pads or reverb", "more": "shorter notes, fewer parts", "checked": "guess"},
+    {"word": "noisy", "for": ["mix", "sound"], "when": [["noisiness", ">", 0.3]], "means": "hiss-like texture more than clear pitch", "less": "less noise, distortion or cymbal", "more": "add a noise layer", "checked": "guess"},
+    {"word": "clean tone", "for": ["sound"], "when": [["noisiness", "<", 0.01]], "means": "clear pitch with few extra textures", "less": "saturation or noise", "more": "", "checked": "guess"}
+  ]
+}
