@@ -11,7 +11,8 @@ def live(tmp_path):
     rs = _load_script_module(); inst = make_instance(rs)
     clip = types.SimpleNamespace(name="Bass", is_audio_clip=True, is_midi_clip=False, warping=False, warp_mode=0,
                                  available_warp_modes=[0, 1, 2, 3, 4, 6], pitch_coarse=0, pitch_fine=0, gain=.4,
-                                 gain_display_string="0.0 dB", length=4.0, looping=False)
+                                 gain_display_string="0.0 dB", length=4.0, looping=False, start_marker=.5, end_marker=2.0,
+                                 loop_start=.5, loop_end=2.0, sample_length=441000, sample_rate=44100, sample_to_beat_time=lambda n: n / 44100.0)
     dev = types.SimpleNamespace(name="Simpler", class_name="OriginalSimpler", voices=4, retrigger=False,
                                 playback_mode=0, sample=None, parameters=[], can_have_chains=False)
     track = types.SimpleNamespace(name="T", devices=[dev], arrangement_clips=[clip],
@@ -60,3 +61,22 @@ def test_simpler_load_refusals(live, tmp_path):
         with pytest.raises(ValueError): inst._cmd_load_simpler_sample(dict(args, path=path))
     dev.class_name = "AutoFilter"
     with pytest.raises(ValueError, match="not Simpler"): inst._cmd_load_simpler_sample(args)
+
+
+@pytest.mark.parametrize("warping, end", [(False, 10.0), (True, 20.0)])
+def test_whole_file_covers_the_sample_in_the_right_unit(live, warping, end):
+    rs, inst, clip, dev, args, _ = live
+    clip.sample_to_beat_time = lambda n: n / 22050.0
+    clip.warping = not warping
+    op = inst._cmd_edit_audio_clip(dict(args, location="session", warping=warping, whole_file=True))
+    assert op.poll() is rs._WAIT_FOR_TICK
+    result = op.poll(); op.close()
+    assert (result["start_marker"], result["end_marker"], clip.loop_start, clip.loop_end) == (0, end, 0, end)
+
+
+def test_whole_file_reports_markers_live_refused(live):
+    rs, inst, clip, dev, args, _ = live
+    op = inst._cmd_edit_audio_clip(dict(args, location="session", whole_file=True))
+    op.poll(); clip.end_marker = 5.0
+    with pytest.raises(rs.CommandFailure, match="whole file"): op.poll()
+    op.close(True)

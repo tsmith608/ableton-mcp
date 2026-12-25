@@ -40,7 +40,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.13.0"
+SCRIPT_VERSION = "1.14.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -1429,7 +1429,7 @@ class AbletonMCP(ControlSurface):
     def _cmd_edit_audio_clip(self, params):
         """Pitch, gain and warp of one audio clip."""
         if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id",
-                          "warping", "warp_mode", "pitch_coarse", "pitch_fine", "gain"}:
+                          "warping", "warp_mode", "pitch_coarse", "pitch_fine", "gain", "whole_file"}:
             raise ValueError("Unknown audio clip field")
         clip = self._addressed_clip(params, True, audio=True)
         changes = []
@@ -1450,13 +1450,35 @@ class AbletonMCP(ControlSurface):
                 changes.append((clip, key, int(value)))
         if "gain" in params:
             changes.append((clip, "gain", finite_number(params["gain"], "gain", 0, 1)))
-        if not changes: raise ValueError("No audio clip change requested")
+        whole_file = params.get("whole_file", False)
+        if type(whole_file) is not bool: raise ValueError("whole_file must be boolean")
+        if not changes and not whole_file: raise ValueError("No audio clip change requested")
         def report():
             result = self._target_record(clip)
             result.update(self._serialize_clip_common(clip))
-            result.update(length=float(clip.length), gain_display=str(getattr(clip, "gain_display_string", "")))
+            result.update(length=float(clip.length), gain_display=str(getattr(clip, "gain_display_string", "")),
+                          start_marker=float(clip.start_marker), end_marker=float(clip.end_marker))
             return result
-        return self._transaction(changes, report)
+        if not whole_file:
+            return self._transaction(changes, report)
+        # Markers are in beats or seconds depending on warping, so that must settle first.
+        edit = self._transaction(changes, report)
+        state = {"end": None}
+        def step():
+            if state["end"] is None:
+                if edit.step() is _WAIT_FOR_TICK: return _WAIT_FOR_TICK
+                samples = int(clip.sample_length)
+                end = float(clip.sample_to_beat_time(samples)) if clip.warping else samples / float(clip.sample_rate)
+                # Ends first, so a start never passes its end.
+                for attr, value in (("end_marker", end), ("loop_end", end), ("start_marker", 0.0), ("loop_start", 0.0)):
+                    setattr(clip, attr, value)
+                state["end"] = end
+                return _WAIT_FOR_TICK
+            if abs(clip.start_marker) > .01 or abs(clip.end_marker - state["end"]) > .01:
+                raise CommandFailure("markers_unverified", "Live did not accept the whole file as the clip's range",
+                                     {"start_marker": float(clip.start_marker), "end_marker": float(clip.end_marker), "expected_end": state["end"]})
+            return report()
+        return DeferredOperation(step, edit.cleanup)
 
     def _bounded_native_notes(self, clip):
         method = getattr(clip, "get_all_notes_extended", None)
