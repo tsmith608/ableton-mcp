@@ -34,9 +34,10 @@ def ableton_folders():
         return folders
     for entry in root.iter("UserFolderInfo"):
         for element in entry.iter():
-            value = element.get("Value") or ""
-            if os.path.isabs(value) and os.path.isdir(value):
-                folders.append(Path(value))
+            # Live 12 writes Path as an attribute; other versions may nest it.
+            for value in (element.get("Path") or "", element.get("Value") or ""):
+                if os.path.isabs(value) and os.path.isdir(value):
+                    folders.append(Path(value))
     return folders
 
 

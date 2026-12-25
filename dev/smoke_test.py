@@ -80,7 +80,11 @@ def main():
         send("duplicate_session_clip_to_arrangement", track_index=index, clip_index=0, destination_time=0)
         clips = send("get_arrangement_clips", track_index=index)["clips"]
         assert len(clips) == 1, clips
-        return "clip copied; look at the track in Arrangement View to confirm the automation came with it"
+        report = send("get_mixer_state", track_index=index)["volume"]
+        cutoffs = [p for d in send("get_device_chain", track_index=index)["devices"] for p in d["parameters"]
+                   if "freq" in p["name"].lower()]
+        return "volume automation %s, filter automation %s" % (
+            report.get("automation"), cutoffs[0].get("automation") if cutoffs else "n/a")
 
     def splice():
         sample = search(limit=1)["samples"][0]

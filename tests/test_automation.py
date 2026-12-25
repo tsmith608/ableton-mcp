@@ -100,3 +100,15 @@ def test_failed_write_removes_partial_automation(live):
     clip.create_automation_envelope = lambda p: clip.envelopes.setdefault(id(p), type('E', (), {'insert_step': broken})())
     with pytest.raises(rs.CommandFailure): inst._cmd_write_automation(dict(filt, points=[{'time': 0, 'value': 0}]))
     assert not clip.envelopes
+
+
+def test_rounded_frequency_display_resolves(live):
+    rs, inst, clip, track, cutoff, mode, ids, filt = live
+    def shown(v):
+        hz = 26 * (19900 / 26.) ** v
+        return '%.0f Hz' % hz if hz < 1000 else '%.2f kHz' % (hz / 1000)
+    cutoff.str_for_value = shown
+    for text in ('200 Hz', '8 kHz', '1 kHz', '26 Hz', '19.9 kHz', '999 Hz'):
+        got, unit = inst._parse_display(shown(inst._value_for_display(cutoff, text)))
+        want, _ = inst._parse_display(text)
+        assert got == pytest.approx(want, rel=.002), text

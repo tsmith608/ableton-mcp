@@ -101,7 +101,8 @@ class HotReloader(object):
                 self._script.disconnect()
             except Exception:
                 self._say("problem closing the previous version\n" + traceback.format_exc())
-        self._script = None
+        # The closed script stays in place until the new one is ready, because
+        # Live asks this object questions while the new one starts.
         try:
             self._script = module.create_instance(self._c)
             self._module = module

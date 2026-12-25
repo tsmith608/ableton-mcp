@@ -44,7 +44,9 @@ def test_tempo_spellings(name):
     assert samples.describe(samples.Path(name))[0] == 150
 
 
-def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("form", ['<UserFolderInfo Id="%d" Path="%s/%s" DisplayName="x" />',
+                                  '<UserFolderInfo Id="%d"><Path Value="%s/%s" /></UserFolderInfo>'])
+def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch, form):
     monkeypatch.delenv("ABLETON_MCP_SAMPLE_DIRS", raising=False)
     monkeypatch.setattr(samples.Path, "home", lambda: tmp_path)
     for name in ("Splice/kick.wav", "Drums & Bass/snare.wav", "Drums & Bass/more/hat.wav"):
@@ -53,8 +55,7 @@ def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch):
     old, new = tmp_path / "Live 11", tmp_path / "Live 12"
     for live, names in ((old, ["gone"]), (new, ["Drums &amp; Bass", "Drums &amp; Bass/more", "gone"])):
         live.mkdir()
-        entries = "".join('<UserFolderInfo Id="%d"><Path Value="%s/%s" /><DisplayName Value="x" /></UserFolderInfo>'
-                          % (i, tmp_path, n) for i, n in enumerate(names))
+        entries = "".join(form % (i, tmp_path, n) for i, n in enumerate(names))
         (live / "Library.cfg").write_text("<Ableton><ContentLibrary>%s</ContentLibrary></Ableton>" % entries)
     import os
     os.utime(old / "Library.cfg", (1, 1))

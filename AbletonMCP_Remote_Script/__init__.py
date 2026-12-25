@@ -1581,12 +1581,23 @@ class AbletonMCP(ControlSurface):
         if samples[-1] == samples[0] or any((b < a if increasing else b > a) for a, b in zip(samples, samples[1:])):
             raise ValueError("Nonmonotonic or ambiguous display mapping")
         if not min(samples) <= target <= max(samples): raise ValueError("Display value outside supported range")
-        for _ in range(48):
-            middle = (low + high) / 2
-            if (read(middle) < target) == increasing: low = middle
-            else: high = middle
-        value = (low + high) / 2
-        if abs(read(value) - target) > max(1e-6, abs(target) * .001):
+        # Displays are rounded, so many knob positions show the same text. Find
+        # both ends of the stretch showing the target and aim for its middle.
+        def edge(past):
+            left, right = float(param.min), float(param.max)
+            for _ in range(48):
+                middle = (left + right) / 2
+                if past(read(middle)): right = middle
+                else: left = middle
+            return left, right
+        if increasing:
+            before, first = edge(lambda shown: shown >= target)
+            last, after = edge(lambda shown: shown > target)
+        else:
+            before, first = edge(lambda shown: shown <= target)
+            last, after = edge(lambda shown: shown < target)
+        value = min((before, (first + last) / 2, after), key=lambda candidate: abs(read(candidate) - target))
+        if abs(read(value) - target) > max(1e-6, abs(target) * .01):
             raise ValueError("Display value cannot be resolved without ambiguity")
         return value
 
@@ -1692,7 +1703,8 @@ class AbletonMCP(ControlSurface):
                "has_automation": envelope is not None, "samples": []}
         if envelope is not None:
             for i in range(samples):
-                at = min(start + (end - start) * i / float(samples - 1), end - 1e-4)
+                # Exactly at the start Live still reports the value from before the clip.
+                at = min(max(start + (end - start) * i / float(samples - 1), start + .01), end - 1e-4)
                 value = float(envelope.value_at_time(at))
                 out["samples"].append({"time": at, "value": value, "display": str(parameter.str_for_value(value))})
         return out
@@ -2013,6 +2025,9 @@ class AbletonMCP(ControlSurface):
         value = finite_number(param.value, "parameter value")
         display = str(param.str_for_value(value)) if callable(getattr(param, "str_for_value", None)) else str(param)
         out = {"value": value, "min": float(param.min), "max": float(param.max), "display": display}
+        state = getattr(param, "automation_state", None)
+        if state is not None:
+            out["automation"] = {0: "none", 1: "active", 2: "overridden"}.get(int(state), "unknown")
         if unit == "dB":
             match = re.fullmatch(r"\s*(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB\s*", display, re.I)
             if match:
