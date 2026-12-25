@@ -37,3 +37,8 @@ def test_bad_input_and_missing_folder(library, monkeypatch, tmp_path):
     with pytest.raises(ValueError): samples.search(kind="drum")
     monkeypatch.setenv("ABLETON_MCP_SAMPLE_DIRS", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="No sample folder"): samples.search()
+
+
+@pytest.mark.parametrize("name", ["Lead_150_Bpm_Cm.wav", "150_Bpm_Lead.wav", "Lead 150 BPM.wav", "Lead-150bpm.wav"])
+def test_tempo_spellings(name):
+    assert samples.describe(samples.Path(name))[0] == 150

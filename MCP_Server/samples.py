@@ -5,7 +5,7 @@ from pathlib import Path
 
 AUDIO_TYPES = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a"}
 MAX_FILES = 200000
-_BPM = re.compile(r"(?<![a-z0-9])(\d{2,3})\s?bpm(?![a-z])", re.I)
+_BPM = re.compile(r"(?<![a-z0-9])(\d{2,3})[\s_-]?bpm(?![a-z])", re.I)
 _BARE_BPM = re.compile(r"[_\s-](\d{2,3})(?=[_\s.-]|$)")
 _KEY = re.compile(r"(?<![A-Za-z0-9])([A-G])([#b]?)(?:[_\s-]?(maj(?:or)?|min(?:or)?|m))?(?![A-Za-z0-9#])")
 _FLATS = {"Db": "C#", "Eb": "D#", "Gb": "F#", "Ab": "G#", "Bb": "A#", "Cb": "B", "Fb": "E"}
