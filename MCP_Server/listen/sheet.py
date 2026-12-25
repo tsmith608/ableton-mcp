@@ -1,13 +1,17 @@
 """Writes what was heard as text that a person or a language model can read."""
 import numpy as np
 
-from .events import in_bars, pattern
+from ..ears.tonal import NOTE_NAMES
+from .events import in_bars, pattern, typical_bars
 from .hear import hear
-from .sections import pattern_length
+from .sections import differences, pattern_length
 from .words import describe_words
 
 CANT = ("Can't tell from this: whether it sounds good, what the lyrics say, or for certain which instrument or "
         "plugin made a sound. Overlapping parts hide each other, so export tracks separately for better notes.")
+
+
+WHOLE_FILE_WORDS = {"quiet", "loud", "pumping"}  # not judged section by section
 
 
 def clock(seconds):
@@ -21,7 +25,12 @@ def _key(keys):
     name = lambda k: f"{k['key']} {k['mode']}"
     if keys[0]["score"] < 0.55:
         return f"no clear key (closest {name(keys[0])})"
-    gap = keys[0]["score"] - keys[1]["score"]
+    a, b = keys[:2]
+    gap = a["score"] - b["score"]
+    if a["mode"] != b["mode"] and gap < 0.12:
+        major, minor = (a, b) if a["mode"] == "major" else (b, a)
+        if (NOTE_NAMES.index(major["key"]) - NOTE_NAMES.index(minor["key"])) % 12 == 3:
+            return f"{name(a)} or {name(b)}: they share the same notes, so the chord that feels like home decides (leaning {name(a)})"
     sure = "likely" if gap > 0.08 else "unsure, almost tied"
     return f"{name(keys[0])} ({sure}; next {name(keys[1])})"
 
@@ -45,7 +54,7 @@ def _level_lines(m):
 
 def _chords(chords):
     names = [name if name and sure >= 0.7 else "?" for name, sure in chords]
-    if names.count("?") > len(names) / 2:
+    if names.count("?") > len(names) / 3:
         return "unclear"
     size = pattern_length(names)
     if size:
@@ -53,39 +62,19 @@ def _chords(chords):
     return " | ".join(names[:16]) + (" ..." if len(names) > 16 else "")
 
 
-def _line(bar_notes, limit=4):
-    """The first bars of a part as position:note/length, all in 16ths (1 is the downbeat)."""
+def _line(bar_notes):
+    """A part as step:note/length, reduced to its repeating phrase when it has one."""
     show = lambda bar: " ".join(f"{k + 1}:{name}/{size}" for k, name, size in bar) or "-"
-    texts = [show(bar) for bar in bar_notes]
-    heard = sum(t != "-" for t in texts)
-    if heard < max(1, len(texts) / 3):
+    if sum(bool(bar) for bar in bar_notes) < max(1, len(bar_notes) / 3):
         return None
-    first = next(i for i, t in enumerate(texts) if t != "-") // 4 * 4
-    positions = [tuple((k, n) for k, n, _ in bar) for bar in bar_notes]
-    size = pattern_length(positions)
-    count = min(limit, size or limit)
-    return " | ".join(texts[first:first + count]) + (f"  (repeats every {size})" if size else "")
-
-
-def _differences(now, before):
-    """What a listener would notice changing from one section to the next."""
-    a, b = before["avg"], now["avg"]
-    out = []
-    for name in ("kick", "snare", "hat"):
-        if a[name] < 1 <= b[name]:
-            out.append(f"{name} comes in")
-        elif b[name] < 1 <= a[name]:
-            out.append(f"{name} drops out")
-    low_a, low_b = max(a["sub"], a["bass"]), max(b["sub"], b["bass"])
-    for name, x, y in (("low end", low_a, low_b), ("highs", max(a["brilliance"], a["air"]), max(b["brilliance"], b["air"])),
-                       ("mids", max(a["mid"], a["low_mid"]), max(b["mid"], b["low_mid"]))):
-        if abs(y - x) >= 5:
-            out.append(f"{name} {'up' if y > x else 'down'} {abs(y - x):.0f} dB")
-    if abs(b["level"] - a["level"]) >= 2:
-        out.append(f"{'louder' if b['level'] > a['level'] else 'quieter'} by {abs(b['level'] - a['level']):.0f} dB")
-    if min(a["side"], b["side"]) > -60 and abs((b["side"] - b["level"]) - (a["side"] - a["level"])) >= 4:
-        out.append("wider" if b["side"] - b["level"] > a["side"] - a["level"] else "narrower")
-    return out
+    found = typical_bars(bar_notes)
+    if found:
+        phrase, share = found
+        size = f"{len(phrase)}-bar phrase" if len(phrase) > 1 else "same every bar"
+        return " | ".join(map(show, phrase)) + f"  ({size}, {share:.0%} of detected notes fit it)"
+    if len(bar_notes) > 4:
+        return "plays, but no phrase repeats clearly; ask for the notes of a few bars"
+    return " | ".join(map(show, bar_notes))
 
 
 def sheet(h):
@@ -112,23 +101,26 @@ def sheet(h):
     lines.append(f"TEMPO  {g['bpm']:g} BPM ({g['tempo_source']}; {how}). Half or double time is possible.")
     if not g["steady"]:
         lines.append("  WARNING: the beat is not steady or not found, so bars, drum patterns and sections below are unreliable.")
-    lines.append(f"BAR 1  at {clock(g['offset_s'])} ({g['downbeat_source']}). 4/4 is assumed.")
+    if g["triplets"]:
+        lines.append("  Swung or triplet feel: hits sit on thirds of a beat, so the 16-step patterns below are only approximate.")
+    lines.append(f"BAR 1  at {clock(g['offset_s'])} ({g['downbeat_source']}). {g['beats_per_bar']:g} beats per bar{' (assumed)' if g['tempo_source'] != 'you gave it' else ''}.")
     lines.append(f"KEY  {_key(h['keys'])}")
     if h["named_bpm"] or h["named_key"]:
         lines.append(f"FILE NAME SAYS  {' '.join(str(v) for v in (h['named_bpm'] and str(h['named_bpm']) + ' BPM', h['named_key']) if v)}")
     lines += _level_lines(m) + ["CHARACTER"] + _words(m)
+    overall = {w for w, _, _ in describe_words(m)} - WHOLE_FILE_WORDS
 
-    bars, before = h["bars"], None
-    bass = in_bars(h["bass"], bars) if h.get("bass") is not None else None
-    top = in_bars(h["top"], bars) if h.get("top") is not None else None
+    bars, before, steps = h["bars"], None, int(4 * g["beats_per_bar"])
+    bass = in_bars(h["bass"], bars, steps) if h.get("bass") is not None else None
+    top = in_bars(h["top"], bars, steps) if h.get("top") is not None else None
     lines += ["", f"SECTIONS  {' '.join(s['label'] + str(s['end'] - s['start']) for s in h['sections'])}  (letter = sounds alike, number = bars)",
-              "  Drums: 16 steps per bar, x = nearly every bar, o = some bars. Notes: step:note/length in 16ths, C3 = middle C."]
+              f"  Drums: {int(4 * g['beats_per_bar'])} steps per bar, x = nearly every bar, o = some bars. kick, snare and hat mean low, mid and high hits, so a piano or guitar can show up there too. Notes: step:note/length in 16ths, C3 = middle C."]
     for s in h["sections"]:
         a, b = s["start"], s["end"]
         role = f", maybe {s['role']}" if s.get("role") else ""
         lines.append(f"[{s['label']}] bars {a + 1}-{b}  {clock(bars[a])}-{clock(min(bars[b], h['seconds']))}{role}")
         if before:
-            lines.append("  change: " + (", ".join(_differences(s, before)) or "subtle"))
+            lines.append("  change: " + (", ".join(differences(before["avg"], s["avg"])) or "subtle"))
         if s["brightness_trend_oct"] > 0.5:
             lines.append(f"  gets steadily brighter ({s['brightness_trend_oct']:.1f} octaves), like a filter opening or a riser")
         elif s["brightness_trend_oct"] < -0.5:
@@ -136,13 +128,16 @@ def sheet(h):
         if abs(s["level_trend_db"]) > 3:
             lines.append(f"  {'swells' if s['level_trend_db'] > 0 else 'fades'} by {abs(s['level_trend_db']):.0f} dB")
         if s["metrics"]:
-            words = [w for w, _, _ in describe_words(s["metrics"])]
-            lines.append(f"  sounds: {', '.join(words) or 'ordinary'} ({s['metrics']['lufs']:.0f} LUFS)")
+            words = {w for w, _, _ in describe_words(s["metrics"])} - WHOLE_FILE_WORDS
+            extra, missing = sorted(words - overall), sorted(overall - words)
+            text = "; ".join(t for t in ("also " + ", ".join(extra) if extra else "", "not " + ", ".join(missing) if missing else "") if t)
+            lines.append(f"  {s['metrics']['lufs']:.0f} LUFS" + (f"; compared with the whole: {text}" if text else ""))
         for name in ("kick", "snare", "hat"):
             text = pattern(h["drums"][name][a:b])
             if set(text) - {".", " "}:
                 lines.append(f"  {name:5} {text}")
-        lines.append(f"  chords {_chords(h['chords'][a:b])}")
+        harmony = top is None or sum(bool(bar) for bar in top[a:b]) >= (b - a) / 2
+        lines.append(f"  chords {_chords(h['chords'][a:b]) if harmony else 'none heard'}")
         for name, part in (("bass", bass), ("top", top)):
             text = _line(part[a:b]) if part else None
             if text:
@@ -192,15 +187,15 @@ def note_list(h, start_bar=1, end_bar=4, part="all"):
         raise ValueError("part must be all, bass or top")
     if not h.get("grid") or h.get("notes") is None:
         raise ValueError("No beat or no notes were found in this file")
-    beat, zero = h["grid"]["beat_s"], h["bars"][0] + (start_bar - 1) * 4 * h["grid"]["beat_s"]
-    end = (end_bar - start_bar + 1) * 4
+    beat, zero = h["grid"]["beat_s"], h["bars"][0] + (start_bar - 1) * h["grid"]["beats_per_bar"] * h["grid"]["beat_s"]
+    end = (end_bar - start_bar + 1) * h["grid"]["beats_per_bar"]
     if end <= 0:
         raise ValueError("end_bar must not be before start_bar")
     chosen = h["notes"] if part == "all" else h[part]
     out = []
     for s, e, midi, strength in chosen:
         at = (s - zero) / beat
-        if -0.05 <= at < end:
-            out.append({"pitch": midi, "start_time": round(max(0, at), 3), "duration": round((e - s) / beat, 3),
+        if -0.05 <= at < end - 0.05:
+            out.append({"pitch": midi, "start_time": round(float(max(0, at)), 3), "duration": round(float((e - s) / beat), 3),
                         "velocity": int(np.clip(40 + 90 * strength, 1, 127))})
     return out

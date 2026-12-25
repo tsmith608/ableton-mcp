@@ -12,7 +12,7 @@ from ..ears import loudness
 from ..ears.rhythm import pick_peaks
 from ..ears.spectrum import analyze_spectrum
 from ..ears.stereo import analyze_stereo
-from ..ears.tonal import best_chord, frame_chroma, key_candidates
+from ..ears.tonal import _TEMPLATE_NAMES, _TEMPLATES, NOTE_NAMES, frame_chroma, key_candidates
 from ..samples import describe
 from .events import bass_and_top, drum_steps, find_notes, note_name
 from .grid import bar_starts, find_grid, novelty
@@ -55,7 +55,8 @@ def metrics(x, sr):
     """Flat {name: number} for a stretch of audio; vocabulary.json refers to these names."""
     mono = x.mean(axis=1).astype(np.float64)
     level = loudness.measure(x, sr)
-    spec = analyze_spectrum(mono, sr)
+    # Both channels end to end: their average spectrum, with nothing lost to mono cancelling.
+    spec = analyze_spectrum(x.T.reshape(-1).astype(np.float64), sr)
     out = {"lufs": level["integrated_lufs"], "peak_dbtp": level["true_peak_dbtp"], "crest_db": level["crest_db"],
            "loudness_range": level["loudness_range_lu"], "centroid_hz": spec["centroid_hz"],
            "tilt": spec["tilt_db_per_oct"]}
@@ -91,22 +92,40 @@ def metrics(x, sr):
     return {k: None if v is None else round(float(v), 3) for k, v in out.items()}
 
 
+def chord(chroma):
+    """Best chord for a bar; a plain triad unless a richer chord fits clearly better."""
+    c = chroma - chroma.min()
+    if not np.any(c > 0):
+        return None, 0.0
+    fit = _TEMPLATES @ (c / np.linalg.norm(c))
+    plain = np.array([name.rstrip("m") in NOTE_NAMES for name in _TEMPLATE_NAMES])
+    simple, best = int(np.argmax(np.where(plain, fit, -1))), int(np.argmax(fit))
+    i = simple if fit[simple] > fit[best] - 0.08 else best
+    return _TEMPLATE_NAMES[i], float(fit[i])
+
+
 def pumping(mono, sr, grid):
-    """How far the sound above the bass ducks on each beat and swells back (dB)."""
-    sos = signal.butter(4, [400, min(6000, 0.45 * sr)], "band", fs=sr, output="sos")
+    """How far the middle of the sound swells back after each beat (dB).
+
+    Reads low, because the kick itself fills part of the dip.
+    """
+    sos = signal.butter(4, [300, 3000], "band", fs=sr, output="sos")
     env, fps = envelope(signal.sosfilt(sos, mono), sr)
     n = int(mono.size / sr / grid["beat_s"])
     if n < 8:
         return None
     t = grid["offset_s"] + grid["beat_s"] * (np.arange(n)[:, None] + np.linspace(0, 1, 16, endpoint=False))
     beats = _db(np.interp(t, np.arange(env.size) / fps, env))
-    beats = beats[beats.max(axis=1) > np.percentile(beats, 90) - 20]
-    shape = np.median(beats, axis=0)
-    # A swell climbs steadily after the hit; drums on the off-beat jump instead.
-    climb = shape[3:14]
-    steady = np.mean(np.diff(climb) > -0.3)
-    biggest = np.diff(climb).max() / max(np.ptp(climb), 1e-9)
-    return round(float(np.ptp(climb)), 1) if steady >= 0.9 and climb[-1] > climb[0] and biggest < 0.5 else 0.0
+    late = np.median(beats[:, 10:], axis=1)
+    beats = beats[late > np.percentile(late, 90) - 12]  # beats with music playing, not drums alone
+    if len(beats) < 8:
+        return None
+    # The quieter beats show the held sound under any notes and hits that come and go.
+    shape = np.percentile(beats, 30, axis=0)
+    dip = 2 + int(np.argmin(shape[2:11]))
+    climb = shape[dip:]
+    line = np.corrcoef(np.arange(climb.size), climb)[0, 1] if np.ptp(climb) > 0.5 else 0
+    return round(float(climb[-3:].mean() - climb[0]), 1) if line > 0.8 else 0.0
 
 
 def pitch_track(mono, sr, n=4096):
@@ -154,15 +173,16 @@ def single_sound(x, sr, m):
         spread = np.std([12 * np.log2(p[1] / settled) for p in track[len(track) // 3:]])
         if spread < 1.5:
             out.update(pitch_hz=round(settled, 1), note=note_name(round(midi)), cents=round(100 * (midi - round(midi))))
-            glide = 12 * np.log2(track[0][1] / settled)
+            early = [p for p in pitch_track(mono[:int(0.2 * sr)], sr, 1024) if p[2] > 0.8 and p[1] * 1024 / sr > 2] or track
+            glide = 12 * np.log2(early[0][1] / settled)
             if glide > 1.5:
                 out["falls_semitones"] = round(float(glide), 1)
     short = (out["decay_20db_ms"] or 9999) < 700 and out["attack_ms"] < 30
-    noisy = m["noisiness"] > 0.15
+    noisy = m["noisiness"] > 0.15 or "note" not in out and max(m["brilliance"], m["air"]) > -6
     guess = None
     if short and m["low_end"] > -3 and (out.get("pitch_hz") or 60) < 130:
         guess = "kick"
-    elif short and noisy and (m["brilliance"] > -6 or m["air"] > -6) and m["low_mid"] < -15:
+    elif short and noisy and (m["brilliance"] > -6 or m["air"] > -6) and max(m["low_end"], m["low_mid"]) < -15:
         guess = "hi-hat or other cymbal"
     elif short and noisy:
         guess = "snare or clap"
@@ -178,16 +198,19 @@ def single_sound(x, sr, m):
     return out
 
 
-def hear(path, bpm=None, first_downbeat_s=None):
+def hear(path, bpm=None, first_downbeat_s=None, beats_per_bar=4):
+    """Measure a file. beats_per_bar is in quarter notes: 4 for 4/4, 3 for 3/4 or 6/8."""
     path = os.path.abspath(os.path.expanduser(path))
     if bpm is not None and not 40 <= bpm <= 250:
         raise ValueError("bpm must be 40..250")
+    if beats_per_bar * 4 not in range(4, 33):
+        raise ValueError("beats_per_bar must be 1..8 quarter notes")
     stamp = os.stat(path).st_mtime_ns if os.path.isfile(path) else 0
-    return _hear(path, bpm, first_downbeat_s, stamp)
+    return _hear(path, bpm, first_downbeat_s, beats_per_bar, stamp)
 
 
 @lru_cache(maxsize=8)
-def _hear(path, bpm, first_downbeat_s, _stamp):
+def _hear(path, bpm, first_downbeat_s, beats_per_bar, _stamp):
     x, sr = load(path)
     mono = x.mean(axis=1).astype(np.float64)
     if np.sqrt(np.mean(mono ** 2)) < 0.05 * np.sqrt(np.mean(x ** 2)):
@@ -204,7 +227,7 @@ def _hear(path, bpm, first_downbeat_s, _stamp):
         out["sound"] = single_sound(x, sr, out["metrics"])
         return out
 
-    grid = find_grid(mono, sr, bpm, first_downbeat_s, named_bpm)
+    grid = find_grid(mono, sr, bpm, first_downbeat_s, named_bpm, beats_per_bar, (chroma, times))
     out["kind"] = "loop or short clip" if seconds < 40 else "full piece"
     try:
         out["notes"] = find_notes(mono, sr)
@@ -215,11 +238,11 @@ def _hear(path, bpm, first_downbeat_s, _stamp):
     out["grid"] = grid
     out["bars"] = bars = bar_starts(grid, seconds)
     out["metrics"]["pump_db"] = pumping(mono, sr, grid)
-    out["drums"] = drum_steps(mono, sr, bars)
+    out["drums"] = drum_steps(mono, sr, bars, int(4 * beats_per_bar))
     out["chords"] = []
     for a, b in zip(bars[:-1], bars[1:]):
         chosen = (times >= a) & (times < b)
-        out["chords"].append(best_chord(chroma[chosen].sum(axis=0)) if chosen.any() else (None, 0.0))
+        out["chords"].append(chord(chroma[chosen].sum(axis=0)) if chosen.any() else (None, 0.0))
     if out["notes"] is not None:
         out["bass"], out["top"] = bass_and_top(out["notes"])
     out["table"] = table = bar_table(x, sr, bars, out["drums"])

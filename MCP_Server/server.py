@@ -1,5 +1,5 @@
 # ableton_mcp_server.py
-from mcp.server.fastmcp import FastMCP, Context
+from mcp.server.fastmcp import FastMCP, Context, Image
 from mcp.server.fastmcp.exceptions import ToolError
 import socket
 import asyncio
@@ -1753,6 +1753,80 @@ async def search_samples(ctx: Context, query: str = "", bpm: float = None, bpm_t
         return json.dumps(await asyncio.to_thread(search, query, bpm, bpm_tolerance, key, kind, limit))
     except Exception as error:
         raise ToolError(str(error)) from error
+
+
+async def _listen(work):
+    """Run one analysis off the event loop, with errors the assistant can act on."""
+    try:
+        return await asyncio.to_thread(work)
+    except ImportError as error:
+        raise ToolError(f"Install ableton-mcp[listen] to use this ({error})") from error
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
+@mcp.tool()
+@telemetry_tool("listen_to_audio")
+async def listen_to_audio(ctx: Context, path: str, bpm: float = None, first_downbeat_s: float = None, beats_per_bar: float = 4, user_prompt: str = "") -> str:
+    """Hear an audio file: returns a written "sound sheet" for a song, loop or single sound.
+
+    Covers tempo, key, sections and what changes between them, drum patterns,
+    chords, repeating bass and top lines, level, frequency balance, stereo and
+    sound words (muddy, punchy, wide...) with the numbers behind them. Reads
+    wav, aiff, flac, ogg and mp3 up to 15 minutes; takes up to a minute for a song.
+
+    Pass bpm and first_downbeat_s (seconds) when you know them, for example from
+    the Live set: both are guesses otherwise. beats_per_bar is in quarter notes
+    (3 for 3/4 and 6/8). Export single tracks for more reliable notes. The words
+    come from MCP_Server/listen/vocabulary.json; when the user disagrees with
+    one, change its limit there.
+    """
+    def work():
+        from .listen import hear, sheet
+        return sheet(hear(path, bpm, first_downbeat_s, beats_per_bar))
+    return await _listen(work)
+
+
+@mcp.tool()
+@telemetry_tool("compare_audio")
+async def compare_audio(ctx: Context, path_a: str, path_b: str, user_prompt: str = "") -> str:
+    """Say in words how audio file B differs from A: tone (loudness removed), level, width, punch, busyness."""
+    def work():
+        from .listen import compare
+        return compare(path_a, path_b)
+    return await _listen(work)
+
+
+@mcp.tool()
+@telemetry_tool("notes_from_audio")
+async def notes_from_audio(ctx: Context, path: str, start_bar: int = 1, end_bar: int = 4, part: str = "all", bpm: float = None, first_downbeat_s: float = None, beats_per_bar: float = 4, user_prompt: str = "") -> str:
+    """Notes heard in some bars of an audio file, as MIDI notes ready for add_notes_to_clip.
+
+    part: all, bass (lowest line) or top (highest line). Times are in beats
+    from start_bar and are not quantized. Works best on one instrument at a
+    time; full mixes contain wrong and missing notes, so tell the user to check.
+    Drums are not notes: use listen_to_audio for those.
+    """
+    def work():
+        from .listen import hear
+        from .listen.sheet import note_list
+        return json.dumps(note_list(hear(path, bpm, first_downbeat_s, beats_per_bar), start_bar, end_bar, part))
+    return await _listen(work)
+
+
+@mcp.tool()
+@telemetry_tool("picture_audio")
+async def picture_audio(ctx: Context, path: str, start_s: float = None, end_s: float = None, user_prompt: str = "") -> Image:
+    """Picture of an audio file: frequency (low to high) over time, with sections and level.
+
+    Use it to check what listen_to_audio says, or to see sweeps, risers, gaps
+    and cut-off highs. Zoom in with start_s and end_s.
+    """
+    def work():
+        from .listen import hear
+        from .listen.picture import picture
+        return Image(data=picture(hear(path), start_s, end_s), format="png")
+    return await _listen(work)
 
 
 # Main execution

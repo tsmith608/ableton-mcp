@@ -382,6 +382,19 @@ Install `ableton-mcp[audio]` for NumPy-based WAV analysis. Core startup does not
 
 `record_audio` records at most 30 seconds. Analysis accepts temporary 16-bit WAVs up to 120 seconds, 8 channels and 4 million samples, whichever limit is reached first. Recording and analysis run off the event loop. Failed/cancelled captures clean their owned temporary output; successful recordings last until analysis or server shutdown. Existing output paths are never overwritten. Real capture support remains unverified until tested with the user's configured loopback device.
 
+### Listening to whole files
+
+Install `ableton-mcp[listen]` for tools that let a language model work with sound:
+
+- `listen_to_audio` writes a "sound sheet" for a song, loop or single sound: tempo, key, sections, drum patterns, chords, repeating bass and top lines, level, balance, stereo and sound words with the numbers behind them.
+- `compare_audio` says in words how one file differs from another.
+- `notes_from_audio` returns the notes of some bars, ready for a MIDI clip.
+- `picture_audio` draws frequency over time with the sections marked.
+
+It also runs on its own: `python -m MCP_Server.listen song.wav --picture song.png`.
+
+Sound words live in `MCP_Server/listen/vocabulary.json`, which is meant to be edited. Limits marked `guess` have not been checked by ear. The tempo is assumed to be steady, and the sheet says so when the audio does not fit a grid. Notes come from Spotify's Basic Pitch model and are least reliable in full mixes.
+
 ### Offline analysis and MIDI previews
 
 Install `ableton-mcp[analysis]` to enable `analyze_audio_file` (NumPy, SciPy and soundfile). It reads an existing file without rendering or changing Live. Limits are 128 MiB per file, 120 seconds per selected segment, 6 million decoded samples and 8 channels. Loudness/spectrum measurements are reported separately from heuristic tempo, tonality and mix advice.

@@ -1,5 +1,5 @@
 {
-  "about": "Links sound words to measurements. A word is used when every rule in 'when' is true. 'for' says which kinds of file it applies to: mix (loops, songs, sections) or sound (one hit or note). Limits marked guess have not been checked against Trenton's ears; when they disagree with a word, change its limit here, set 'checked' to the date and note the file. Changes apply on the next read.",
+  "about": "Links sound words to measurements. A word is used when every rule in 'when' is true. 'for' says which kinds of file it applies to: mix (loops, songs, sections) or sound (one hit or note). Limits marked guess have not been checked against Trenton's ears; when they disagree with a word, change its limit here, set 'checked' to the date and note the file. Changes apply the next time a file is described.",
   "words": [
     {"word": "loud", "for": ["mix"], "when": [["lufs", ">", -9]], "means": "mastered hot, club or streaming-loud", "less": "lower the limiter gain", "more": "raise the limiter gain", "checked": "guess"},
     {"word": "quiet", "for": ["mix"], "when": [["lufs", "<", -18]], "means": "well below finished-track level, normal for an unmastered part", "less": "raise the level", "more": "lower the level", "checked": "guess"},
