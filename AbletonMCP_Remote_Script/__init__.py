@@ -40,7 +40,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.11.0"
+SCRIPT_VERSION = "1.12.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -105,6 +105,8 @@ INTEGRATION_COMMANDS = {
     "set_rack_chain": ("_cmd_set_rack_chain", True),
     "get_simpler": ("_cmd_get_simpler", False),
     "edit_simpler": ("_cmd_edit_simpler", True),
+    "load_simpler_sample": ("_cmd_load_simpler_sample", True),
+    "edit_audio_clip": ("_cmd_edit_audio_clip", True),
 
     "get_structure": ("_cmd_get_structure", False),
     "edit_structure": ("_cmd_edit_structure", True),
@@ -151,6 +153,9 @@ def one_bar_quantization():
         return 4
 
 MONITORING_OFF = 2
+
+WARP_MODES = {"beats": 0, "tones": 1, "texture": 2, "repitch": 3, "complex": 4, "complex_pro": 6}
+AUDIO_FILE_TYPES = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a")
 
 
 class CommandFailure(ValueError):
@@ -1417,7 +1422,7 @@ class AbletonMCP(ControlSurface):
         return DeferredOperation(step, max_ticks=100)
 
 
-    def _addressed_clip(self, params, writing=False):
+    def _addressed_clip(self, params, writing=False, audio=False):
         track, kind, index = self._resolve_track(params, writing)
         if kind != "track": raise ValueError("Clips require a regular track")
         location = params.get("location")
@@ -1434,9 +1439,44 @@ class AbletonMCP(ControlSurface):
             except (AttributeError, RuntimeError): raise ValueError("Arrangement addressing is unsupported on this host")
             clip = clips[strict_index(clip_index, "clip_index", len(clips))]
         self._check_identity(clip, params.get("clip_id"), writing)
+        if audio:
+            if not getattr(clip, "is_audio_clip", False): raise ValueError("Clip is not audio")
+            return clip
         if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
         self._checked_midi_clip_type_for_write(clip)
         return clip
+
+    def _cmd_edit_audio_clip(self, params):
+        """Pitch, gain and warp of one audio clip."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id",
+                          "warping", "warp_mode", "pitch_coarse", "pitch_fine", "gain"}:
+            raise ValueError("Unknown audio clip field")
+        clip = self._addressed_clip(params, True, audio=True)
+        changes = []
+        # Warping first: the warp mode only applies to a warped clip.
+        if "warping" in params:
+            if type(params["warping"]) is not bool: raise ValueError("warping must be boolean")
+            changes.append((clip, "warping", params["warping"]))
+        if "warp_mode" in params:
+            mode = params["warp_mode"]
+            if mode not in WARP_MODES: raise ValueError("warp_mode must be one of " + ", ".join(sorted(WARP_MODES)))
+            if not params.get("warping", clip.warping): raise ValueError("warp_mode needs a warped clip; pass warping=true")
+            if WARP_MODES[mode] not in list(clip.available_warp_modes): raise ValueError("This clip does not offer that warp mode")
+            changes.append((clip, "warp_mode", WARP_MODES[mode]))
+        for key, low, high in (("pitch_coarse", -48, 48), ("pitch_fine", -50, 49)):
+            if key in params:
+                value = finite_number(params[key], key, low, high)
+                if value != int(value): raise ValueError(key + " must be a whole number")
+                changes.append((clip, key, int(value)))
+        if "gain" in params:
+            changes.append((clip, "gain", finite_number(params["gain"], "gain", 0, 1)))
+        if not changes: raise ValueError("No audio clip change requested")
+        def report():
+            result = self._target_record(clip)
+            result.update(self._serialize_clip_common(clip))
+            result.update(length=float(clip.length), gain_display=str(getattr(clip, "gain_display_string", "")))
+            return result
+        return self._transaction(changes, report)
 
     def _bounded_native_notes(self, clip):
         method = getattr(clip, "get_all_notes_extended", None)
@@ -1838,6 +1878,30 @@ class AbletonMCP(ControlSurface):
         if not changes: raise ValueError("No Simpler change requested")
         return self._transaction(changes, lambda: self._cmd_get_simpler(params))
 
+    def _cmd_load_simpler_sample(self, params):
+        """Put an audio file from disk into an existing Simpler (Live 12.4 or newer)."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path", "device_index",
+                          "device_id", "expected_class", "path"}:
+            raise ValueError("Unknown Simpler sample field")
+        _, dev, _ = self._resolve_device(params, True)
+        if getattr(dev, "class_name", "") != "OriginalSimpler": raise ValueError("Selected device is not Simpler")
+        path = params.get("path")
+        if not isinstance(path, str) or not os.path.isabs(path): raise ValueError("path must be an absolute file path")
+        if os.path.splitext(path)[1].lower() not in AUDIO_FILE_TYPES: raise ValueError("path must be an audio file")
+        if not os.path.isfile(path): raise ValueError("Audio file not found: " + path)
+        replace = getattr(dev, "replace_sample", None)
+        if not callable(replace):
+            raise CommandFailure("unsupported_host", "Loading a file into Simpler needs Live 12.4 or newer")
+        replace(path)
+        wanted = os.path.normcase(os.path.normpath(path))
+        def step():
+            sample = getattr(dev, "sample", None)
+            current = str(getattr(sample, "file_path", "") or "")
+            if os.path.normcase(os.path.normpath(current)) != wanted: return _WAIT_FOR_TICK
+            result = self._cmd_get_simpler(params)
+            result["file_path"] = current
+            return result
+        return DeferredOperation(step)
 
     def _cmd_get_structure(self, params):
         limit = strict_index(params.get("limit", 128), "limit")
