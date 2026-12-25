@@ -8,6 +8,7 @@ from .remote_script_install import _live_preference_dirs, _user_library_from_lib
 
 AUDIO_TYPES = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a"}
 MAX_FILES = 200000
+DRIVE_FOLDER = Path(Path.home().anchor) / "Samples"  # C:\\Samples on Windows
 _BPM = re.compile(r"(?<![a-z0-9])(\d{2,3})[\s_-]?bpm(?![a-z])", re.I)
 _BARE_BPM = re.compile(r"[_\s-](\d{2,3})(?=[_\s.-]|$)")
 _KEY = re.compile(r"(?<![A-Za-z0-9])([A-G])([#b]?)(?:[_\s-]?(maj(?:or)?|min(?:or)?|m))?(?![A-Za-z0-9#])")
@@ -42,14 +43,15 @@ def ableton_folders():
 
 
 def sample_folders():
-    """ABLETON_MCP_SAMPLE_DIRS if set, otherwise Splice plus Ableton's own folders."""
+    """ABLETON_MCP_SAMPLE_DIRS if set, otherwise Splice, C:\\Samples and Ableton's own folders."""
     configured = os.environ.get("ABLETON_MCP_SAMPLE_DIRS", "")
     if configured.strip():
         folders = [Path(p.strip()).expanduser() for p in configured.split(os.pathsep) if p.strip()]
     else:
         home = Path.home()
         folders = [home / "Splice", home / "Documents" / "Splice",
-                   home / "OneDrive" / "Documents" / "Splice", home / "Music" / "Splice"] + ableton_folders()
+                   home / "OneDrive" / "Documents" / "Splice", home / "Music" / "Splice",
+                   DRIVE_FOLDER] + ableton_folders()
     kept = []
     # Shortest first, so a folder inside another one is not searched twice.
     for folder in sorted({f.resolve() for f in folders if f.is_dir()}, key=lambda f: len(f.parts)):

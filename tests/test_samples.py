@@ -61,3 +61,13 @@ def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch, form):
     os.utime(old / "Library.cfg", (1, 1))
     monkeypatch.setattr(samples, "_live_preference_dirs", lambda: [old, new])
     assert sorted(s["name"] for s in samples.search()["samples"]) == ["hat.wav", "kick.wav", "snare.wav"]
+
+
+def test_samples_folder_on_the_drive_is_searched(tmp_path, monkeypatch):
+    monkeypatch.delenv("ABLETON_MCP_SAMPLE_DIRS", raising=False)
+    monkeypatch.setattr(samples.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(samples, "ableton_folders", lambda: [])
+    monkeypatch.setattr(samples, "DRIVE_FOLDER", tmp_path / "Samples")
+    (tmp_path / "Samples" / "Wave Point").mkdir(parents=True)
+    (tmp_path / "Samples" / "Wave Point" / "clap.wav").write_bytes(b"")
+    assert names() == ["clap.wav"]
