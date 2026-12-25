@@ -37,6 +37,10 @@ def _save(data):
     os.replace(partial, target)
 
 
+def is_set(name):
+    return name.lower().endswith((".als", ".alp"))
+
+
 def scan_category(send, category, budget, on_folder=lambda: None):
     """List loadable items below one browser category, folder by folder."""
     items, problems, waiting = [], [], [(category, 0)]
@@ -58,7 +62,8 @@ def scan_category(send, category, budget, on_folder=lambda: None):
             problems.append("%s: %s" % (path, result["error"]))
             continue
         for item in result["items"]:
-            if item["is_loadable"]:
+            # Live Sets and Packs count as loadable, but opening one could replace the open set.
+            if item["is_loadable"] and not is_set(item["name"]):
                 items.append({"name": item["name"], "folder": path, "uri": item["uri"],
                               "is_device": bool(item["is_device"])})
             if item["is_folder"]:
@@ -133,8 +138,13 @@ def search(query="", category=None, devices_only=False, limit=50):
         if category and name != category:
             continue
         for item in part["items"]:
+            # Lists saved by an earlier version may still hold sets.
+            if is_set(item["name"]):
+                continue
+            # Ableton does not flag third-party plugins as devices.
+            device = item["is_device"] or name == "plugins"
             where = (item["folder"] + "/" + item["name"]).lower()
-            if (devices_only and not item["is_device"]) or any(word not in where for word in words):
+            if (devices_only and not device) or any(word not in where for word in words):
                 continue
             total += 1
             if len(found) < limit:

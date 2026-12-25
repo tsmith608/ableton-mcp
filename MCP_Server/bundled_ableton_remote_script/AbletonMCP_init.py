@@ -2886,6 +2886,8 @@ class AbletonMCP(ControlSurface):
         item = self._find_browser_item_by_uri(app.browser, item_uri)
         if item is None or not getattr(item, "is_loadable", False):
             raise ValueError("Browser item is unavailable or not loadable")
+        if any(str(text).lower().endswith((".als", ".alp")) for text in (item.name, item_uri)):
+            raise ValueError("This is a Live Set or Pack, not a device; loading it could replace the open set")
         before = list(track.devices)
         if len(before) > 128:
             raise ValueError("Device chain exceeds completion-check bound")
