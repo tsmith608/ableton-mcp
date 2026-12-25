@@ -158,3 +158,15 @@ def test_even_eighths_are_not_called_triplets():
 def test_triplets_are_found_when_the_tempo_is_given():
     times = np.sort(np.concatenate([np.arange(32) * 0.6, np.arange(32) * 0.6 + 0.4]))
     assert fit_grid(times, bpm=100).steps_per_beat == 3
+
+
+def test_server_tool_returns_json(tmp_path):
+    import asyncio
+    import json
+    pytest.importorskip("av")
+    sf = pytest.importorskip("soundfile")
+    from MCP_Server.server import transcribe_beatbox
+    x, _ = perform(ROCK, 120, 4)
+    sf.write(tmp_path / "take.wav", x, SR)
+    result = json.loads(asyncio.run(transcribe_beatbox(None, str(tmp_path / "take.wav"))))
+    assert loop_of(result) == wanted(ROCK)
