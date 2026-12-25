@@ -2,25 +2,60 @@
 import os
 import re
 from pathlib import Path
+from xml.etree import ElementTree
+
+from .remote_script_install import _live_preference_dirs, _user_library_from_library_cfg
 
 AUDIO_TYPES = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a"}
 MAX_FILES = 200000
-_BPM = re.compile(r"(?<![a-z0-9])(\d{2,3})\s?bpm(?![a-z])", re.I)
+_BPM = re.compile(r"(?<![a-z0-9])(\d{2,3})[\s_-]?bpm(?![a-z])", re.I)
 _BARE_BPM = re.compile(r"[_\s-](\d{2,3})(?=[_\s.-]|$)")
 _KEY = re.compile(r"(?<![A-Za-z0-9])([A-G])([#b]?)(?:[_\s-]?(maj(?:or)?|min(?:or)?|m))?(?![A-Za-z0-9#])")
 _FLATS = {"Db": "C#", "Eb": "D#", "Gb": "F#", "Ab": "G#", "Bb": "A#", "Cb": "B", "Fb": "E"}
 
 
+def ableton_folders():
+    """The User Library and sidebar folders from the newest Live's settings."""
+    configs = []
+    for live in _live_preference_dirs():
+        for config in (live / "Library.cfg", live / "Preferences" / "Library.cfg"):
+            if config.is_file():
+                configs.append(config)
+    if not configs:
+        return []
+    newest = max(configs, key=lambda c: c.stat().st_mtime)
+    folders = []
+    library = _user_library_from_library_cfg(newest)
+    if library is not None:
+        folders.append(library)
+    try:
+        root = ElementTree.parse(newest).getroot()
+    except (ElementTree.ParseError, OSError):
+        return folders
+    for entry in root.iter("UserFolderInfo"):
+        for element in entry.iter():
+            # Live 12 writes Path as an attribute; other versions may nest it.
+            for value in (element.get("Path") or "", element.get("Value") or ""):
+                if os.path.isabs(value) and os.path.isdir(value):
+                    folders.append(Path(value))
+    return folders
+
+
 def sample_folders():
-    """ABLETON_MCP_SAMPLE_DIRS if set, otherwise the usual Splice folders."""
+    """ABLETON_MCP_SAMPLE_DIRS if set, otherwise Splice plus Ableton's own folders."""
     configured = os.environ.get("ABLETON_MCP_SAMPLE_DIRS", "")
     if configured.strip():
         folders = [Path(p.strip()).expanduser() for p in configured.split(os.pathsep) if p.strip()]
     else:
         home = Path.home()
         folders = [home / "Splice", home / "Documents" / "Splice",
-                   home / "OneDrive" / "Documents" / "Splice", home / "Music" / "Splice"]
-    return [f for f in folders if f.is_dir()]
+                   home / "OneDrive" / "Documents" / "Splice", home / "Music" / "Splice"] + ableton_folders()
+    kept = []
+    # Shortest first, so a folder inside another one is not searched twice.
+    for folder in sorted({f.resolve() for f in folders if f.is_dir()}, key=lambda f: len(f.parts)):
+        if not any(folder == other or other in folder.parents for other in kept):
+            kept.append(folder)
+    return kept
 
 
 def normalize_key(text):
@@ -50,7 +85,7 @@ def search(query="", bpm=None, bpm_tolerance=5, key=None, kind="any", limit=25):
         raise ValueError("limit must be 1..100")
     folders = sample_folders()
     if not folders:
-        raise ValueError("No sample folder found. Set ABLETON_MCP_SAMPLE_DIRS to the folder Splice downloads into.")
+        raise ValueError("No sample folder found. Set ABLETON_MCP_SAMPLE_DIRS to the folders that hold your samples.")
     wanted_key = normalize_key(key) if key else None
     words = query.lower().split()
     found, seen, total, truncated = [], 0, 0, False

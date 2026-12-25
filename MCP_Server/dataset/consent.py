@@ -111,7 +111,9 @@ def consent_state() -> str:
     ask. Whether UNKNOWN records is a separate question, answered by
     ``recording_allowed``.
     """
-    if _env_flag("ABLETON_MCP_DISABLE_DATASET"):
+    # Turning telemetry off turns off recording too, so there is nothing to ask.
+    if any(_env_flag(name) for name in ("ABLETON_MCP_DISABLE_DATASET", "ABLETON_MCP_DISABLE_TELEMETRY",
+                                        "DISABLE_TELEMETRY", "MCP_DISABLE_TELEMETRY")):
         return DENIED
     if _env_flag("ABLETON_MCP_ENABLE_DATASET"):
         return GRANTED

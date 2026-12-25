@@ -37,3 +37,27 @@ def test_bad_input_and_missing_folder(library, monkeypatch, tmp_path):
     with pytest.raises(ValueError): samples.search(kind="drum")
     monkeypatch.setenv("ABLETON_MCP_SAMPLE_DIRS", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="No sample folder"): samples.search()
+
+
+@pytest.mark.parametrize("name", ["Lead_150_Bpm_Cm.wav", "150_Bpm_Lead.wav", "Lead 150 BPM.wav", "Lead-150bpm.wav"])
+def test_tempo_spellings(name):
+    assert samples.describe(samples.Path(name))[0] == 150
+
+
+@pytest.mark.parametrize("form", ['<UserFolderInfo Id="%d" Path="%s/%s" DisplayName="x" />',
+                                  '<UserFolderInfo Id="%d"><Path Value="%s/%s" /></UserFolderInfo>'])
+def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch, form):
+    monkeypatch.delenv("ABLETON_MCP_SAMPLE_DIRS", raising=False)
+    monkeypatch.setattr(samples.Path, "home", lambda: tmp_path)
+    for name in ("Splice/kick.wav", "Drums & Bass/snare.wav", "Drums & Bass/more/hat.wav"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"")
+    old, new = tmp_path / "Live 11", tmp_path / "Live 12"
+    for live, names in ((old, ["gone"]), (new, ["Drums &amp; Bass", "Drums &amp; Bass/more", "gone"])):
+        live.mkdir()
+        entries = "".join(form % (i, tmp_path, n) for i, n in enumerate(names))
+        (live / "Library.cfg").write_text("<Ableton><ContentLibrary>%s</ContentLibrary></Ableton>" % entries)
+    import os
+    os.utime(old / "Library.cfg", (1, 1))
+    monkeypatch.setattr(samples, "_live_preference_dirs", lambda: [old, new])
+    assert sorted(s["name"] for s in samples.search()["samples"]) == ["hat.wav", "kick.wav", "snare.wav"]

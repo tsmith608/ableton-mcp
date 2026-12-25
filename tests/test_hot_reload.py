@@ -25,6 +25,7 @@ SCRIPT = """
 class Script(object):
     def __init__(self, c):
         self.c = c
+        c.starting()
         if {fail}: raise RuntimeError('boom')
         self._command_requests = set()
     version = {version}
@@ -37,6 +38,7 @@ def create_instance(c): return Script(c)
 class FakeC:
     def __init__(self):
         self.events, self.messages = [], []
+        self.starting = lambda: None
 
     def log_message(self, text):
         self.messages.append(text)
@@ -75,6 +77,15 @@ def test_loader_swaps_script(live):
     ticks(script)
     assert script.version == 2
     assert c.events.count(("bye", 1)) == 1
+
+
+def test_loader_answers_live_while_swapping(live):
+    script, c, write = live
+    answers = []
+    c.starting = lambda: answers.append(script.version)
+    write(2)
+    ticks(script)
+    assert answers == [1] and script.version == 2
 
 
 def test_loader_keeps_running_version_on_syntax_error(live):

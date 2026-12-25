@@ -14,3 +14,9 @@ Claude Desktop entry:
 ```
 
 A broken edit is ignored and the previous version keeps running. Three things still need a restart: changes to `hot_server.py` (restart the client), changes to `live_loader.py` (reinstall it, then restart Live), and new dependencies (restart the client). Some clients also need a restart before they list newly added tools.
+
+## Hearing Ableton
+
+The `listen_to_ableton` tool has Ableton record itself through a muted audio track named "Claude Listen", then describes the recording. To try it in the open set without Claude, with something ready to play:
+
+    uv run python dev/listen_check.py [bars] [track number]
