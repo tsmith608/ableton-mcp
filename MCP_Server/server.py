@@ -1755,6 +1755,47 @@ async def search_samples(ctx: Context, query: str = "", bpm: float = None, bpm_t
         raise ToolError(str(error)) from error
 
 
+@mcp.tool()
+@telemetry_tool("scan_library")
+def scan_library(ctx: Context, categories: List[str] = None, user_prompt: str = "") -> str:
+    """List everything the user can load in Ableton, and save it for search_library.
+
+    Covers instruments, drums, sounds, audio_effects, midi_effects, plugins,
+    user_library, packs and max_for_live; pass categories to scan only some.
+    Runs in the background and returns at once: call library_status to follow
+    it. Scan again after the user installs or saves something new. Read-only.
+    """
+    from .library import start_scan
+    try:
+        return json.dumps(start_scan(lambda: AbletonConnection(host=ABLETON_HOST, port=ABLETON_PORT), categories))
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
+@mcp.tool()
+@telemetry_tool("library_status")
+def library_status(ctx: Context, user_prompt: str = "") -> str:
+    """Show scan progress, and how many items each library category holds."""
+    from .library import status
+    return json.dumps(status())
+
+
+@mcp.tool()
+@telemetry_tool("search_library")
+def search_library(ctx: Context, query: str = "", category: str = None, devices_only: bool = False, limit: int = 50, user_prompt: str = "") -> str:
+    """Search the user's own instruments, plugins, presets, racks and User Library.
+
+    Every word in query must appear in the item name or its folder. Results
+    come from the last scan_library. Pass a result's uri to
+    load_instrument_or_effect. For audio samples use search_samples.
+    """
+    from .library import search
+    try:
+        return json.dumps(search(query, category, devices_only, limit))
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
 # Main execution
 def main():
     """Run the MCP server"""

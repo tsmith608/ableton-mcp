@@ -34,17 +34,10 @@ def check(name, action):
 
 
 def set_is_empty():
-    for index in range(send("get_session_info")["track_count"]):
-        if send("get_arrangement_clips", track_index=index)["clip_count"]:
+    snapshot = send("get_session_snapshot", include_notes=False, include_params=False)
+    for track in snapshot["tracks"]:
+        if track["arrangement_clips"] or any(slot["has_clip"] for slot in track["clip_slots"]):
             return False
-        for slot in range(16):
-            try:
-                if send("get_target_identity", track_index=index, clip_index=slot)["clip"]:
-                    return False
-            except Exception as error:
-                if "range" in str(error).lower():
-                    break
-                raise
     return True
 
 
