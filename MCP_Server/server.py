@@ -1740,7 +1740,7 @@ async def preview_midi_transform(ctx: Context, notes: List[Dict[str, Any]], ops:
 @mcp.tool()
 @telemetry_tool("search_samples")
 async def search_samples(ctx: Context, query: str = "", bpm: float = None, bpm_tolerance: float = 5, key: str = None, kind: str = "any", limit: int = 25, user_prompt: str = "") -> str:
-    """Search samples already downloaded to this computer, such as the user's Splice library.
+    """Search the user's samples: Splice downloads, User Library and Ableton sidebar folders.
 
     Every word in query must appear in the file name or pack folder. bpm, key
     (e.g. "F#", "Am") and kind (any, loop or one_shot) are read from names, so
