@@ -49,6 +49,7 @@ def test_tempo_spellings(name):
 def test_ableton_sidebar_folders_are_searched_once(tmp_path, monkeypatch, form):
     monkeypatch.delenv("ABLETON_MCP_SAMPLE_DIRS", raising=False)
     monkeypatch.setattr(samples.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(samples, "DRIVE_FOLDER", tmp_path / "Samples")
     for name in ("Splice/kick.wav", "Drums & Bass/snare.wav", "Drums & Bass/more/hat.wav"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(b"")
