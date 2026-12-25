@@ -40,7 +40,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.9.0"
+SCRIPT_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -112,6 +112,10 @@ INTEGRATION_COMMANDS = {
     "set_track_routing": ("_cmd_set_track_routing", True),
     "get_mixer_state": ("_cmd_get_mixer_state", False),
     "set_track_mixer": ("_cmd_set_track_mixer", True),
+
+    "get_automation": ("_cmd_get_automation", False),
+    "write_automation": ("_cmd_write_automation", True),
+    "clear_automation": ("_cmd_clear_automation", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -126,6 +130,7 @@ _command_clock = getattr(time, "monotonic", time.time)
 # Focused mutation primitives informed by PR #119; no generic setter command.
 MAX_TARGET_IDENTITIES = 4096
 MAX_MUTATION_FIELDS = 128
+MAX_AUTOMATION_STEPS = 2048
 
 
 class CommandFailure(ValueError):
@@ -1599,6 +1604,152 @@ class AbletonMCP(ControlSurface):
                  else self._value_for_display(parameter, params["display_value"]))
         if getattr(parameter, "is_quantized", False) and value != int(value): raise ValueError("Quantized value must be an integer")
         return self._transaction([(parameter, "value", value)], lambda: self._parameter_report(parameter))
+
+    AUTOMATION_TARGET_FIELDS = {"track_index", "track_type", "target_id", "expected_track_name", "clip_index", "clip_id",
+                                "parameter", "send_index", "device_path", "device_index", "device_id", "expected_class",
+                                "parameter_index", "parameter_id"}
+
+    def _automation_target(self, params, writing=False):
+        """Resolve a Session clip and one parameter on the same track."""
+        track, kind, index = self._resolve_track(params, writing)
+        if kind != "track": raise ValueError("Automation needs a regular track")
+        slots = track.clip_slots
+        slot = slots[strict_index(params.get("clip_index"), "clip_index", len(slots))]
+        if not slot.has_clip: raise ValueError("Session slot is empty; Live scripts can only draw automation in Session clips")
+        clip = slot.clip
+        self._check_identity(clip, params.get("clip_id"), writing)
+        which = params.get("parameter")
+        mixer = track.mixer_device
+        if which in ("volume", "panning"):
+            parameter = getattr(mixer, which)
+        elif which == "send":
+            sends = mixer.sends
+            parameter = sends[strict_index(params.get("send_index"), "send_index", len(sends))]
+        elif which == "device":
+            _, device, _ = self._resolve_device(params, writing)
+            parameters = device.parameters
+            parameter = parameters[strict_index(params.get("parameter_index"), "parameter_index", len(parameters))]
+            self._check_identity(parameter, params.get("parameter_id"), writing)
+        else:
+            raise ValueError("parameter must be volume, panning, send or device")
+        return track, clip, parameter
+
+    def _automation_value(self, parameter, which, point):
+        if ("value" in point) == ("display_value" in point):
+            raise ValueError("Each point needs exactly one of value or display_value")
+        if "value" in point:
+            value = finite_number(point["value"], "point value", parameter.min, parameter.max)
+        elif which in ("volume", "send"):
+            match = re.match(r"^\s*(-inf|[-+]?\d+(?:\.\d+)?)\s*dB\s*$", str(point["display_value"]), re.I)
+            if not match: raise ValueError("Volume and send display values must be in dB")
+            text = match.group(1).lower()
+            value = self._value_for_db(parameter, text if text == "-inf" else float(text))
+        else:
+            value = self._value_for_display(parameter, point["display_value"])
+        if getattr(parameter, "is_quantized", False) and value != int(value):
+            raise ValueError("Quantized value must be an integer")
+        return float(value)
+
+    def _automation_steps(self, parameter, points, start, end, resolution):
+        """Turn points into contiguous (time, duration, value) steps covering the clip."""
+        quantized = getattr(parameter, "is_quantized", False)
+        steps = []
+        if points[0][0] > start:
+            steps.append((start, points[0][0] - start, points[0][1]))
+        for i, (time_val, value, hold) in enumerate(points):
+            stop, target = (points[i + 1][0], points[i + 1][1]) if i + 1 < len(points) else (end, value)
+            span = stop - time_val
+            if span <= 0: continue
+            if hold or quantized or value == target:
+                steps.append((time_val, span, value))
+            else:
+                count = int(math.ceil(span / resolution - 1e-9))
+                if len(steps) + count > MAX_AUTOMATION_STEPS:
+                    raise ValueError("Too many automation steps; use a larger resolution")
+                width = span / count
+                for n in range(count):
+                    # First and last steps land exactly on the requested values.
+                    amount = n / float(count - 1) if count > 1 else 1.0
+                    steps.append((time_val + n * width, width, value + (target - value) * amount))
+        if len(steps) > MAX_AUTOMATION_STEPS:
+            raise ValueError("Too many automation steps; use a larger resolution")
+        return steps
+
+    def _automation_range(self, clip):
+        start, end = float(clip.loop_start), float(clip.loop_end)
+        if not end > start: raise ValueError("Clip has no length")
+        return start, end
+
+    def _cmd_get_automation(self, params):
+        if set(params) - self.AUTOMATION_TARGET_FIELDS - {"samples"}: raise ValueError("Unknown automation field")
+        samples = strict_index(params.get("samples", 17), "samples")
+        if not 2 <= samples <= 257: raise ValueError("samples must be 2..257")
+        track, clip, parameter = self._automation_target(params)
+        start, end = self._automation_range(clip)
+        envelope = clip.automation_envelope(parameter)
+        out = {"clip_id": self._identity_for(clip), "parameter_id": self._identity_for(parameter),
+               "parameter_name": str(getattr(parameter, "name", "")), "start": start, "end": end,
+               "has_automation": envelope is not None, "samples": []}
+        if envelope is not None:
+            for i in range(samples):
+                at = min(start + (end - start) * i / float(samples - 1), end - 1e-4)
+                value = float(envelope.value_at_time(at))
+                out["samples"].append({"time": at, "value": value, "display": str(parameter.str_for_value(value))})
+        return out
+
+    def _cmd_write_automation(self, params):
+        if set(params) - self.AUTOMATION_TARGET_FIELDS - {"points", "resolution", "replace"}:
+            raise ValueError("Unknown automation field")
+        raw = params.get("points")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 256: raise ValueError("points must contain 1..256 entries")
+        replace = params.get("replace", False)
+        if type(replace) is not bool: raise ValueError("replace must be boolean")
+        resolution = finite_number(params.get("resolution", .125), "resolution", 1 / 64.0, 16)
+        track, clip, parameter = self._automation_target(params, True)
+        if not getattr(parameter, "is_enabled", True): raise ValueError("Parameter is disabled")
+        start, end = self._automation_range(clip)
+        points = []
+        for point in raw:
+            if not isinstance(point, dict) or set(point) - {"time", "value", "display_value", "hold"}:
+                raise ValueError("Points accept only time, value or display_value, and hold")
+            hold = point.get("hold", False)
+            if type(hold) is not bool: raise ValueError("hold must be boolean")
+            at = finite_number(point.get("time"), "point time", start, end)
+            if points and at <= points[-1][0]: raise ValueError("Point times must increase")
+            points.append((at, self._automation_value(parameter, params["parameter"], point), hold))
+        steps = self._automation_steps(parameter, points, start, end, resolution)
+        if clip.automation_envelope(parameter) is not None:
+            if not replace: raise CommandFailure("automation_exists", "This clip already automates that parameter; pass replace=true to overwrite it")
+            clip.clear_envelope(parameter)
+        def cleanup(failed):
+            if failed: clip.clear_envelope(parameter)
+        try:
+            envelope = clip.create_automation_envelope(parameter)
+            if envelope is None: raise ValueError("Live refused to create this automation")
+            for at, width, value in steps: envelope.insert_step(at, width, value)
+        except Exception as error:
+            cleanup(True)
+            raise CommandFailure("automation_failed", str(error), {"previous_automation_removed": replace})
+        def report():
+            current = clip.automation_envelope(parameter)
+            if current is None: raise CommandFailure("automation_unverified", "Automation was not found after writing")
+            tolerance = (float(parameter.max) - float(parameter.min)) * .02
+            for at, width, value in (steps[0], steps[len(steps) // 2], steps[-1]):
+                if abs(float(current.value_at_time(at + width / 2)) - value) > tolerance:
+                    raise CommandFailure("automation_unverified", "Automation readback does not match")
+            return {"clip_id": self._identity_for(clip), "parameter_name": str(getattr(parameter, "name", "")),
+                    "steps": len(steps), "start": start, "end": end, "verified": True}
+        return DeferredOperation(report, cleanup, max_ticks=4)
+
+    def _cmd_clear_automation(self, params):
+        if set(params) - self.AUTOMATION_TARGET_FIELDS: raise ValueError("Unknown automation field")
+        track, clip, parameter = self._automation_target(params, True)
+        clip.clear_envelope(parameter)
+        def report():
+            if clip.automation_envelope(parameter) is not None:
+                raise CommandFailure("automation_unverified", "Automation is still present after clearing")
+            return {"cleared": True}
+        return DeferredOperation(report)
 
     def _cmd_get_rack(self, params):
         _, rack, path = self._resolve_device(params)
