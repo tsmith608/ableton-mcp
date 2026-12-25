@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["ABLETON_MCP_DISABLE_TELEMETRY"] = "true"
 
-from MCP_Server.listen import listen  # noqa: E402
+from MCP_Server.live_listen import listen  # noqa: E402
 from MCP_Server.server import AbletonConnection  # noqa: E402
 
 bars = int(sys.argv[1]) if len(sys.argv) > 1 else 2

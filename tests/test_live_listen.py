@@ -3,7 +3,7 @@ import wave
 
 import pytest
 
-from MCP_Server import listen as listening
+from MCP_Server import live_listen as listening
 from tests.test_remote_script_bridge import _load_script_module, make_instance
 
 
@@ -196,7 +196,7 @@ class FakeLive:
     def __call__(self, command, params):
         self.sent.append(command)
         if command == "start_listen":
-            return {"beats": 4.0, "tempo": 120.0, "bars": 1}
+            return {"beats": 4.0, "tempo": 120.0, "bars": 1, "signature": [4, 4]}
         if command == "get_listen":
             phase = self.phases.pop(0) if len(self.phases) > 1 else self.phases[0]
             return {"phase": phase, "file_path": self.path}
@@ -234,3 +234,15 @@ def test_every_failure_still_tidies_up(phase, cancelled):
     with pytest.raises(RuntimeError):
         listening.capture(live, sleep=sleep, clock=lambda: now[0], cancelled=lambda: cancelled)
     assert live.sent[-1] == "finish_listen"
+
+
+def test_full_description_gets_the_known_tempo_and_bar_line(monkeypatch):
+    calls = []
+    def hear(path, **known):
+        calls.append(known)
+        return {"metrics": {"lufs": -14.0}}
+    fake = types.SimpleNamespace(hear=hear, sheet=lambda heard: "a loop")
+    monkeypatch.setitem(__import__("sys").modules, "MCP_Server.listen", fake)
+    result = listening.describe("take.wav", {"tempo": 90.0, "signature": [6, 8]})
+    assert result == {"text": "a loop", "metrics": {"lufs": -14.0}}
+    assert calls == [{"bpm": 90.0, "first_downbeat_s": 0.0, "beats_per_bar": 3.0}]

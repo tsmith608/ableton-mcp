@@ -14,6 +14,18 @@ START_WAIT_SECONDS = 20.0  # up to a bar of launch quantization, plus any count-
 def describe(path, context):
     """The one place that turns a recording into a description."""
     try:
+        from .listen import hear, sheet
+    except ImportError:
+        hear = None
+    if hear is not None:
+        numerator, denominator = context["signature"]
+        # The recording starts on a bar line, at a tempo Live told us.
+        known = {"first_downbeat_s": 0.0, "beats_per_bar": numerator * 4 / denominator}
+        if 40 <= context["tempo"] <= 250:  # the range hear() accepts
+            known["bpm"] = context["tempo"]
+        heard = hear(path, **known)
+        return {"text": sheet(heard), "metrics": heard["metrics"]}
+    try:
         from .ears import analyze
     except ImportError as error:
         raise RuntimeError("The recording worked, but describing it needs numpy, scipy and soundfile") from error

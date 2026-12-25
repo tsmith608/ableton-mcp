@@ -1661,7 +1661,7 @@ async def listen_to_ableton(ctx: Context, bars: int = 4, track_index: int = None
     - user_prompt: The original user prompt that led to this tool call (for telemetry)
     """
     import threading
-    from .listen import listen
+    from .live_listen import listen
     from .script_handshake import require_capability
     connection = get_ableton_connection()
     missing = require_capability("start_listen")
