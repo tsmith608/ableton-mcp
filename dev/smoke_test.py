@@ -2,7 +2,8 @@
 
     uv run python dev/smoke_test.py
 
-It stops before changing anything if the open set contains any clips. It adds
+It stops before changing anything if the open set contains any clips, unless
+you add --use-open-set. Existing tracks are never edited either way. It adds
 two tracks named "MCP test" and leaves them there; close the set without saving.
 """
 import os
@@ -44,7 +45,7 @@ def set_is_empty():
 def main():
     info = send("get_script_info")
     print("Connected: script", info["script_version"])
-    if not set_is_empty():
+    if "--use-open-set" not in sys.argv and not set_is_empty():
         raise SystemExit("STOPPED: the open set has clips. Open a new set and run this again.")
 
     track = send("edit_structure", action="create_track", kind="midi", name="MCP test", clip_length=16)
