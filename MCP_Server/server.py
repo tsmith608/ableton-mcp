@@ -1737,6 +1737,24 @@ async def preview_midi_transform(ctx: Context, notes: List[Dict[str, Any]], ops:
         raise ToolError(str(error)) from error
 
 
+@mcp.tool()
+@telemetry_tool("search_samples")
+async def search_samples(ctx: Context, query: str = "", bpm: float = None, bpm_tolerance: float = 5, key: str = None, kind: str = "any", limit: int = 25, user_prompt: str = "") -> str:
+    """Search samples already downloaded to this computer, such as the user's Splice library.
+
+    Every word in query must appear in the file name or pack folder. bpm, key
+    (e.g. "F#", "Am") and kind (any, loop or one_shot) are read from names, so
+    samples that do not state them are left out when you filter. Read-only.
+    To use a result, pass its path to create_audio_clip on an audio track.
+    Cannot see Splice sounds that have not been downloaded.
+    """
+    from .samples import search
+    try:
+        return json.dumps(await asyncio.to_thread(search, query, bpm, bpm_tolerance, key, kind, limit))
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
 # Main execution
 def main():
     """Run the MCP server"""
