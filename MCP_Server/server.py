@@ -1699,6 +1699,33 @@ async def analyze_audio(ctx: Context, path: str, user_prompt: str = "") -> str:
 
 
 @mcp.tool()
+@telemetry_tool("transcribe_beatbox")
+async def transcribe_beatbox(ctx: Context, path: str, bpm: float = None, teach_path: str = None, user_prompt: str = "") -> str:
+    """Turn a recording of someone beatboxing (video or audio file) into a drum pattern.
+
+    Does not touch Live. To place it: create_clip with length 4 * loop.bars,
+    then add_notes_to_clip with loop.notes, on a track with a drum kit
+    (36 kick, 38 snare, 42 closed hat, 46 open hat). "performance" holds every
+    hit with its original timing. Show the user loop.text; check with them if
+    fit is under 0.4, agreement is under 0.8, or many hits have low confidence.
+
+    - bpm: only if the user gave the tempo
+    - teach_path: optional recording of their kick, then snare, then hat, each
+      the same number of times, to learn their sounds
+    """
+    try:
+        from .voice import transcribe
+        import av  # noqa: F401
+    except ImportError as error:
+        raise ToolError('Install ableton-mcp[voice] to use beatbox transcription') from error
+    try:
+        result = await asyncio.to_thread(transcribe, path, bpm=bpm, teach=teach_path)
+        return json.dumps(result, allow_nan=False)
+    except Exception as error:
+        raise ToolError(str(error)) from error
+
+
+@mcp.tool()
 @telemetry_tool("analyze_audio_file")
 async def analyze_audio_file(ctx: Context, path: str, start_s: float = None, end_s: float = None, bpm: float = None, user_prompt: str = "") -> str:
     """Offline file analysis: loudness, spectrum, stereo, estimated rhythm and tonality.
