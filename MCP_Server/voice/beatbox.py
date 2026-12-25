@@ -17,8 +17,9 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 from scipy import signal
+from scipy.ndimage import uniform_filter1d
 
-from ..ears.rhythm import pick_peaks, spectral_flux
+from ..ears.rhythm import spectral_flux
 from .recording import load_recording
 from .timing import fit_grid
 
@@ -28,17 +29,21 @@ ACCENT = {"kick": "low", "snare": "back", "hat": "", "open_hat": ""}
 
 BANDS = np.array([50, 150, 300, 700, 1500, 3000, 5500, 9000, 16000])
 MERGE_S = 0.075  # two attacks closer than this are one mouth sound
+CONTRAST = 3.5  # how far a hit rises above the moment before it
+HUM, HUM_CLICK = 0.8, 0.05  # low-end share, and click size, for hits inside a hum
 SPLIT_S = 2.0  # a pause this long separates takes
 
 # Features: share of energy per band (dB relative to the loudest band, floored
-# at -40 and scaled by 10), then ring time in units of 50 ms.
+# at -40 and scaled by 10), then ring time in units of 50 ms. Averages over 28
+# people in the Amateur Vocal Percussion dataset (Delgado et al., CC BY 4.0,
+# https://zenodo.org/records/5036529).
 GENERIC_MEAN = np.array([
-    [0.0, -0.5, -1.2, -1.8, -2.3, -2.8, -3.4, -3.8, 1.6],  # kick
-    [-2.2, -1.5, -1.0, -0.6, -0.2, -0.3, -0.7, -1.4, 2.2],  # snare
-    [-3.8, -3.7, -3.4, -2.8, -1.8, -0.8, -0.1, -0.4, 1.0],  # hat
-    [-3.8, -3.7, -3.4, -2.8, -1.8, -0.8, -0.1, -0.4, 4.0],  # open hat
+    [-1.37, -0.62, -0.15, -1.23, -2.17, -2.22, -2.54, -2.60, 3.69],  # kick
+    [-2.43, -1.69, -0.85, -1.25, -1.10, -0.90, -0.88, -1.10, 3.43],  # snare
+    [-2.85, -2.10, -1.47, -2.61, -1.61, -0.85, -0.57, -0.79, 3.05],  # hat
+    [-3.20, -2.62, -1.99, -2.82, -1.37, -0.45, -0.46, -0.87, 3.83],  # open_hat
 ])
-SPREAD = np.array([1.0, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 1.0, 0.9])
+SPREAD = np.array([0.76, 0.88, 0.71, 0.61, 0.57, 0.56, 0.59, 0.66, 1.09])  # hit to hit, one person
 PRIOR_HITS = 3.0  # how many hits the generic sound is worth against this take's own
 
 
@@ -51,7 +56,12 @@ def find_hits(x: np.ndarray, sr: int) -> List[Dict]:
     x = x / peak
     hop = int(round(0.005 * sr))
     flux = spectral_flux(x, sr, 1024, hop, 60.0, 16000.0)
-    coarse = pick_peaks(flux, sr / hop) * hop / sr
+    flux = flux / max(np.percentile(flux, 99.5), 1e-9)
+    # The leading zero lets a hit at the very start of the file count as a peak.
+    height = np.append(9.0, uniform_filter1d(flux, 41) + 0.12)
+    peaks, _ = signal.find_peaks(np.append(0.0, flux), height=height, distance=9)
+    peaks = peaks[flux[peaks - 1] > 0] - 1
+    coarse = peaks * hop / sr
 
     win = max(1, int(0.004 * sr))
     env = np.sqrt(np.maximum(np.convolve(x ** 2, np.ones(win) / win, "same"), 1e-12))
@@ -59,36 +69,47 @@ def find_hits(x: np.ndarray, sr: int) -> List[Dict]:
     f, _, spec = signal.stft(x, sr, nperseg=1024, noverlap=1024 - hop, boundary="zeros")
     power = np.abs(spec) ** 2
     quiet = np.percentile(power, 10, axis=1)
+    low = power[(f > 60) & (f < 500)].sum(axis=0)
+    share_low = low / np.maximum(power.sum(axis=0), 1e-15)
 
     hits: List[Dict] = []
     for i, c in enumerate(coarse):
         until = coarse[i + 1] if i + 1 < coarse.size else c + 0.5
-        a = max(0, int((c - 0.03) * sr))
+        a = max(0, int((c - 0.05) * sr))
         b = min(env.size, int(min(c + 0.07, max(until - 0.01, c + 0.03)) * sr))
         if b - a < win:
             continue
         top = a + int(np.argmax(env[a:b]))
-        base = env[a:top + 1].min()
-        if env[top] < 4 * room or env[top] < 1.6 * base:
-            continue
         rising = env[a:top + 1]
-        above = lambda share: top - np.flatnonzero(rising[::-1] < base + share * (env[top] - base))[0]
-        start, near_top = above(0.25), above(0.8)
-        if (near_top - start) / sr > 0.035:
-            continue  # breaths and vowels swell; drums do not
-        hits.append({"time": start / sr, "level": float(env[top]), "end": until})
+        base = rising.min()
+        if env[top] < 3 * room:
+            continue
+        above = lambda share: top - np.flatnonzero(rising[::-1] <= base + share * (env[top] - base))[0]
+        clear = env[top] >= CONTRAST * base and (above(0.8) - above(0.25)) / sr <= 0.1
+        start = above(0.03) / sr
+        if not clear:
+            # "Dum-dum" without a gap: the hum hardly dips, but each new "d" is
+            # a click across the spectrum while the low end carries on.
+            k = peaks[i]
+            hum = min(share_low[max(0, k - 8):k + 9].min(), 1.0) if k < share_low.size else 0.0
+            if hum < HUM or flux[k] - height[k + 1] < HUM_CLICK:
+                continue
+            start = c
+        hits.append({"time": start, "level": float(env[top]), "end": until, "clear": bool(clear)})
 
     merged: List[Dict] = []
     for h in hits:
         if merged and h["time"] - merged[-1]["time"] < MERGE_S:
             merged[-1]["level"] = max(merged[-1]["level"], h["level"])
             merged[-1]["end"] = h["end"]
+        elif merged and h["time"] - merged[-1]["time"] < 0.12 and h["level"] < 0.3 * merged[-1]["level"]:
+            continue  # the tail of a louder sound
         else:
             merged.append(h)
     if not merged:
         return []
     typical = np.median([h["level"] for h in merged])
-    merged = [h for h in merged if h["level"] > 0.04 * typical]
+    merged = [h for h in merged if h["level"] > 0.15 * typical]
 
     for i, h in enumerate(merged):
         t = h["time"]
@@ -116,6 +137,11 @@ def name_hits(features: np.ndarray, taught: Optional[Dict[str, np.ndarray]] = No
                 mean[k], pull[k] = taught[drum].mean(axis=0), 4 * len(taught[drum])
             else:
                 allowed[k] = False
+    else:
+        # People's open and closed hats differ in length, not colour, and by
+        # how much varies: start with one kind of hat and split it below.
+        mean[2] = (mean[2] + mean[3]) / 2
+        allowed[3] = False
     share = np.where(allowed, 1.0, 0.0) / allowed.sum()
     start = mean.copy()
     for _ in range(15):
@@ -128,7 +154,21 @@ def name_hits(features: np.ndarray, taught: Optional[Dict[str, np.ndarray]] = No
         share = np.where(allowed, count + 1.0, 0.0)
         share /= share.sum()
     best = resp.argmax(axis=1)
+    if not taught:
+        best[np.flatnonzero(best == 2)[_long_ones(features[best == 2, -1])]] = 3
     return [DRUMS[k] for k in best], resp.max(axis=1)
+
+
+def _long_ones(ring: np.ndarray) -> np.ndarray:
+    """Which hats are open: true where ring times form a clearly longer group."""
+    values = np.sort(ring)
+    if values.size < 2:
+        return np.zeros(ring.size, dtype=bool)
+    cut = int(np.argmax(np.diff(values)))
+    short, long = values[:cut + 1].mean(), values[cut + 1:].mean()
+    if long - short < 1.5 or long < 2 * short:
+        return np.zeros(ring.size, dtype=bool)
+    return ring > values[cut]
 
 
 def learn_sounds(x: np.ndarray, sr: int, order: Sequence[str] = ("kick", "snare", "hat")) -> Dict[str, np.ndarray]:
